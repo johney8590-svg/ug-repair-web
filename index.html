@@ -176,6 +176,7 @@
       <h2>我的案件</h2>
       <label>選擇門市</label>
       <select id="m-store"></select>
+      <input id="m-kw" placeholder="搜尋案號（例：R20261211-1234）" style="margin-top:10px" />
       <div id="m-list" style="margin-top:14px"></div>
     </div>
   </section>
@@ -194,7 +195,7 @@
           <select id="a-fequip"><option value="">全部設備</option></select>
           <select id="a-fstatus"><option value="">全部狀態</option></select>
           <select id="a-fsuper"><option value="">全部督導</option></select>
-          <input id="a-fkw" placeholder="搜尋門市／設備／問題" />
+          <input id="a-fkw" placeholder="搜尋案號／門市／設備／問題" />
           <button class="btn sec sm" id="a-refresh">重新整理</button>
         </div>
         <div id="a-scope" class="small" style="display:none;margin:2px 0 8px;padding:6px 10px;background:#f6f7f9;border-radius:6px">
@@ -535,9 +536,19 @@ function renderMine(){
   if(!store){box.innerHTML='<div class="empty">請先選擇門市</div>';return}
   box.innerHTML='<div class="empty">載入中…</div>';
   api({action:'listMine',token:API_TOKEN,store:store}).then(function(r){
-    if(!r.list.length){box.innerHTML='<div class="empty">尚無案件</div>';return}
-    box.innerHTML=''; r.list.forEach(function(c){box.appendChild(caseCard(c,false))});
+    MINE_DATA=r.list||[]; drawMine();
   }).catch(function(e){box.innerHTML='<div class="empty">載入失敗：'+e.message+'</div>'});
+}
+var MINE_DATA=[];
+$('#m-kw').oninput=drawMine;
+// 我的案件：依案號關鍵字過濾（不重新向後端要資料）
+function drawMine(){
+  var box=$('#m-list'), kw=$('#m-kw').value.trim().toLowerCase();
+  if(!$('#m-store').value) return;
+  if(!MINE_DATA.length){box.innerHTML='<div class="empty">尚無案件</div>';return}
+  var list=kw?MINE_DATA.filter(function(c){return String(c.id).toLowerCase().indexOf(kw)>=0}):MINE_DATA;
+  if(!list.length){box.innerHTML='<div class="empty">找不到案號含「'+esc(kw)+'」的案件</div>';return}
+  box.innerHTML=''; list.forEach(function(c){box.appendChild(caseCard(c,false))});
 }
 function caseCard(c,admin){
   var d=el('div','case');
@@ -552,6 +563,7 @@ function caseCard(c,admin){
   }
   top.appendChild(right);
   d.appendChild(top);
+  d.appendChild(el('div','meta','案號：'+c.id));
   d.appendChild(el('div','meta','【'+c.equipment+'】 督導：'+(c.supervisor||'-')+' · '+fmtDate(c.createdAt)));
   d.appendChild(el('div','desc',c.description));
   if(c.handleUnit) d.appendChild(el('div','meta','相關單位：'+c.handleUnit));
@@ -646,7 +658,7 @@ function adminFiltered(){
     if(eq&&c.equipment!==eq)return false;
     if(st&&c.status!==st)return false;
     if(su&&c.supervisor!==su)return false;
-    if(kw&&[c.store,c.equipment,c.description,c.handleUnit].join(' ').indexOf(kw)<0)return false;
+    if(kw&&[c.id,c.store,c.equipment,c.description,c.handleUnit].join(' ').toLowerCase().indexOf(kw.toLowerCase())<0)return false;
     return true;
   });
 }
@@ -660,7 +672,7 @@ function renderAdmin(){
   else if(SORT==='old') sorted.sort(function(a,b){return cmpt(a.createdAt,b.createdAt)});
   else sorted.sort(function(a,b){return cmpt(b.createdAt,a.createdAt)});
   var box=$('#a-list'); box.innerHTML='';
-  if(!sorted.length){box.innerHTML='<div class="empty">無符合案件</div>';return}
+  if(!sorted.length){box.innerHTML='<div class="empty">無符合案件'+(!LOAD_FULL&&$('#a-fkw').value.trim()?'（目前只載入最新案件，查更早的已結案請先按「載入全部」）':'')+'</div>';return}
   sorted.forEach(function(c){box.appendChild(caseCard(c,true))});
 }
 
