@@ -411,6 +411,8 @@ function updateRepair_(body) {
       // 狀態有變更（任何狀態）→ Email 通知該門市（信箱＝門店資料表「門市Email」，直營、加盟都寄）
       var fzRes = { fzEmailed: false };
       if (statusChanged) {
+        // 門市信最上方的「本次更新」：狀態、進度說明、修繕確認、負責單位（都是門市可看的欄位）
+        obj._chg = supChanges.concat(unitChanged ? [['負責單位', (oldUnit || '（未指定）') + ' → ' + obj.handleUnit]] : []);
         try { fzRes = franchiseeEmailNotify_(obj); } catch (e) { fzRes = { fzEmailed: false, fzReason: String(e) }; }
       }
 
@@ -563,6 +565,7 @@ function cancelSupp_(body) {
   setCell_(f.sh, f.r, 'supp', '');
   pushHist_(f, String(body.actor || '管理'), STATUS_SUPP, back, '取消補件要求');
   o.status = back;
+  o._chg = [['狀態變更', STATUS_SUPP + ' → ' + back + '（總部已取消補件要求，不需要再補件）']];
   var fz = { fzEmailed: false }; try { fz = franchiseeEmailNotify_(o); } catch (e) { fz = { fzEmailed: false, fzReason: String(e && e.message || e) }; }
   return { id: o.id, status: back, fzEmailed: fz.fzEmailed, fzTo: fz.fzTo || '', fzReason: fz.fzReason || '' };
 }
@@ -602,7 +605,7 @@ function suppSubmit_(body) {
     text ? '補件說明：' + truncate_(text, 500) : '', n ? '附件：' + n + ' 個' : '', '狀態：' + STATUS_SUPP + ' → ' + back].filter(function (x) { return x; }).join('\n'),
     media.photoUrls, media.videoLinks); } catch (e) {}
   // Email：主要寄給門市（補件完成的確認，含「我的案件」連結）、副本督導；負責單位另寄一封
-  o.progressNote = (o.progressNote ? o.progressNote + '\n' : '') + '【門市已補件】' + (text || '（未填說明）') + (n ? '｜附件 ' + n + ' 個' : '');   // 只放進信件內容，不寫回試算表
+  o._chg = [['門市補件內容', (text || '（未填說明）') + (n ? '｜附件 ' + n + ' 個' : '')], ['狀態變更', STATUS_SUPP + ' → ' + back]];
   var fz = { fzEmailed: false }; try { fz = franchiseeEmailNotify_(o, 'supp'); } catch (e) { fz = { fzEmailed: false, fzReason: String(e && e.message || e) }; }
   try { unitEmailNotify_(o, '門市已補件'); } catch (e) {}
   return { id: o.id, status: back, notified: code === 200, fzEmailed: fz.fzEmailed, fzTo: fz.fzTo || '', fzCc: fz.fzCc || '', fzReason: fz.fzReason || '', attachErr: attachErr };
@@ -617,7 +620,7 @@ function suppMail_(o, supp, isRemind) {
   var lead = isRemind ? '以下修繕案件仍待補件，補齊後才能繼續處理，請盡速完成：' : '總部在處理以下修繕案件時，需要門市補充資料，請點下方按鈕上傳：';
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>'); }
   var h = '<div style="font-family:sans-serif;font-size:14px;line-height:1.7;color:#2c2c2c"><p>' + esc(greet_(o)) + '：</p><p>' + esc(lead) + '</p><table style="border-collapse:collapse">';
-  rows.forEach(function (r) { h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc(r[0]) + '</td><td style="padding:2px 0">' + esc(r[1]) + '</td></tr>'; });
+  rows.forEach(function (r) { h += rowHtml_(r, r[0] === '需補資料' || r[0] === '總部說明', esc); });
   h += '</table><p style="margin-top:18px"><a href="' + link + '" style="display:inline-block;background:#2D5016;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:700">前往補件</a></p>';
   h += '<p style="font-size:12px;color:#888">按鈕無法點擊時，請複製此網址到瀏覽器開啟：<br>' + esc(link) + '</p>';
   h += '<p style="color:#999;font-size:12px;margin-top:16px">（本信由 UG 門市修繕進度系統自動發送，請勿直接回覆）</p></div>';
@@ -1069,10 +1072,31 @@ function caseLink_(o) {
   if (!base) return '';
   return base + (base.indexOf('?') >= 0 ? '&' : '?') + 'case=' + encodeURIComponent(o.id);
 }
+// ─────────────────────── 信件「本次更新」標示 ───────────────────────
+// 置頂黃底框＋粗體紅字；明細表中有變動的列也用黃底粗體，收信的人一眼就看到這次改了什麼
+function updBoxHtml_(chg) {
+  if (!chg || !chg.length) return '';
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>'); }
+  var h = '<div style="background:#FFF4CC;border-left:5px solid #E0A100;padding:10px 14px;margin:12px 0;border-radius:4px">';
+  h += '<div style="font-weight:700;color:#8A5A00;margin-bottom:4px">★ 本次更新</div>';
+  chg.forEach(function (r) { h += '<div style="font-size:15px"><b>' + esc(r[0]) + '：</b><b style="color:#B21F2D">' + esc(r[1]) + '</b></div>'; });
+  return h + '</div>';
+}
+function updBoxText_(chg) {
+  if (!chg || !chg.length) return '';
+  return '★★ 本次更新 ★★\n' + chg.map(function (r) { return '▶ 【' + r[0] + '】' + r[1]; }).join('\n') + '\n';
+}
+// 變更項目 → 明細表要標示的列名
+var UPD_ROW_ = { '狀態變更': '目前狀態', '處理進度 / 說明': '處理進度／說明', '修繕部門處理確認': '修繕部門確認', '負責單位': '負責單位', '相關單位': '相關單位' };
+function hotRows_(chg) { var m = {}; (chg || []).forEach(function (r) { m[UPD_ROW_[r[0]] || r[0]] = 1; }); return m; }
+function rowHtml_(r, on, esc) {
+  return '<tr' + (on ? ' style="background:#FFF4CC"' : '') + '><td style="padding:2px 12px 2px ' + (on ? '6px' : '0') + ';color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc(r[0]) +
+    '</td><td style="padding:2px ' + (on ? '6px' : '0') + ' 2px 0' + (on ? ';font-weight:700' : '') + '">' + esc(r[1]) + '</td></tr>';
+}
 // 純文字版（HTML 不支援時的後備）
 function emailBody_(o, changes) {
   var L = [
-    '修繕案件有進度更新，內容如下：', '',
+    '修繕案件有進度更新，內容如下：', '', updBoxText_(changes),
     '案號：' + o.id,
     '門市：' + o.store,
     '督導：' + (o.supervisor || '-'),
@@ -1083,8 +1107,6 @@ function emailBody_(o, changes) {
     '目前狀態：' + o.status,
     '問題描述：' + (o.description || '-'), ''
   ];
-  L.push('── 本次更新 ──');
-  changes.forEach(function (c) { L.push('【' + c[0] + '】' + c[1]); });
   var link = caseLink_(o);
   if (link) { L.push(''); L.push('開啟此案件：' + link); }
   L.push(''); L.push('（本信由 UG 門市修繕進度系統自動發送）');
@@ -1099,14 +1121,10 @@ function emailBodyHtml_(o, changes) {
     ['聯絡', (o.contact || '-') + (o.phone ? '　' + o.phone : '')], ['目前狀態', o.status], ['問題描述', o.description || '-']
   ];
   var h = '<div style="font-family:sans-serif;font-size:14px;line-height:1.7;color:#2c2c2c">';
-  h += '<p>修繕案件有更新，內容如下：</p><table style="border-collapse:collapse">';
-  rows.forEach(function (r) { h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc(r[0]) + '</td><td style="padding:2px 0">' + esc(r[1]) + '</td></tr>'; });
+  var hot = hotRows_(changes);
+  h += '<p>修繕案件有更新，內容如下：</p>' + updBoxHtml_(changes) + '<table style="border-collapse:collapse">';
+  rows.forEach(function (r) { h += rowHtml_(r, hot[r[0]], esc); });
   h += '</table>';
-  if (changes && changes.length) {
-    h += '<p style="margin:12px 0 4px"><b>── 本次更新 ──</b></p><ul style="margin:0;padding-left:18px">';
-    changes.forEach(function (c) { h += '<li><b>' + esc(c[0]) + '</b>：' + esc(c[1]) + '</li>'; });
-    h += '</ul>';
-  }
   var link = caseLink_(o);
   if (link) h += '<p style="margin-top:18px"><a href="' + link + '" style="display:inline-block;background:#2e7d5b;color:#fff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600">👉 開啟此案件</a></p>';
   h += '<p style="color:#999;font-size:12px;margin-top:16px">（本信由 UG 門市修繕進度系統自動發送）</p></div>';
@@ -1193,7 +1211,7 @@ function franchiseeRows_(o, closed) {
 }
 function franchiseeBody_(o, closed, isNew) {
   var L = [greet_(o) + '：', '',
-    storeMailLead_(o, false, isNew), ''];
+    storeMailLead_(o, false, isNew), '', updBoxText_(o._chg)];
   franchiseeRows_(o, closed).forEach(function (r) { L.push(r[0] + '：' + r[1]); });
   L.push(''); L.push('查看案件進度（我的案件）：' + mineLink_(o));
   L.push(''); L.push('如有任何問題，請聯繫區域督導。');
@@ -1203,11 +1221,10 @@ function franchiseeBody_(o, closed, isNew) {
 function franchiseeBodyHtml_(o, closed, isNew) {
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>'); }
   var h = '<div style="font-family:sans-serif;font-size:14px;line-height:1.7;color:#2c2c2c">';
-  h += '<p>' + esc(greet_(o)) + '：</p><p>' + storeMailLead_(o, true, isNew) + '</p>';
+  var hot = hotRows_(o._chg);
+  h += '<p>' + esc(greet_(o)) + '：</p><p>' + storeMailLead_(o, true, isNew) + '</p>' + updBoxHtml_(o._chg);
   h += '<table style="border-collapse:collapse">';
-  franchiseeRows_(o, closed).forEach(function (r) {
-    h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc(r[0]) + '</td><td style="padding:2px 0">' + esc(r[1]) + '</td></tr>';
-  });
+  franchiseeRows_(o, closed).forEach(function (r) { h += rowHtml_(r, hot[r[0]], esc); });
   var link = mineLink_(o);   // 門市端「我的案件」頁（不是管理連結）
   h += '</table><p style="margin-top:18px"><a href="' + link + '" style="display:inline-block;background:#2D5016;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:700">查看案件進度（我的案件）</a></p>';
   h += '<p style="font-size:12px;color:#888">按鈕無法點擊時，請複製此網址到瀏覽器開啟：<br>' + esc(link) + '</p>';
