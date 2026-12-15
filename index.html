@@ -1027,7 +1027,8 @@ function openSuppForm(id,token){
       .then(function(x){
         closeModal(); SUPP_FILES=[];
         var rows=[x.notified?{ok:1,title:'已通知總部',sub:'LINE 通知群組'}:{ok:0,title:'總部 LINE 通知沒有送出',sub:'補件已存檔，總部仍可在後台看到。'}];
-        if(x.emailed) rows.push({ok:1,title:'已寄信通知督導',sub:x.emailTo});
+        if(x.fzEmailed){rows.push({ok:1,title:'已寄補件確認信',sub:x.fzTo}); if(x.fzCc)rows.push({ok:1,title:'已副本給督導',sub:x.fzCc});}
+        else rows.push({ok:0,title:'補件確認信沒有寄出',sub:'原因：'+nxReason(x.fzReason)});
         if(x.attachErr) rows.push({ok:0,title:'照片／影片沒有存成功',sub:'說明已送出，請把檔案另外傳給督導。'});
         NX.done({title:'補件已送出',sub:'案號 '+x.id+'\n案件狀態回到「'+x.status+'」',rows:rows,foot:'請不要重複送出。可到「我的案件」查看進度。'});
         if($('#m-store').value) renderMine();

@@ -601,10 +601,11 @@ function suppSubmit_(body) {
   try { code = pushLineForStore_(o.supervisor, ['📎 門市已補件', '門市：' + o.store + '（督導：' + (o.supervisor || '-') + '）', '設備：' + o.equipment,
     text ? '補件說明：' + truncate_(text, 500) : '', n ? '附件：' + n + ' 個' : '', '狀態：' + STATUS_SUPP + ' → ' + back].filter(function (x) { return x; }).join('\n'),
     media.photoUrls, media.videoLinks); } catch (e) {}
-  var chg = [['門市已補件', (text || '（未填說明）') + (n ? '｜附件 ' + n + ' 個' : '')], ['狀態變更', STATUS_SUPP + ' → ' + back]];
-  var em = { emailed: false }; try { em = emailNotify_(o, chg); } catch (e) {}
+  // Email：主要寄給門市（補件完成的確認，含「我的案件」連結）、副本督導；負責單位另寄一封
+  o.progressNote = (o.progressNote ? o.progressNote + '\n' : '') + '【門市已補件】' + (text || '（未填說明）') + (n ? '｜附件 ' + n + ' 個' : '');   // 只放進信件內容，不寫回試算表
+  var fz = { fzEmailed: false }; try { fz = franchiseeEmailNotify_(o, 'supp'); } catch (e) { fz = { fzEmailed: false, fzReason: String(e && e.message || e) }; }
   try { unitEmailNotify_(o, '門市已補件'); } catch (e) {}
-  return { id: o.id, status: back, notified: code === 200, emailed: em.emailed, emailTo: em.to || '', attachErr: attachErr };
+  return { id: o.id, status: back, notified: code === 200, fzEmailed: fz.fzEmailed, fzTo: fz.fzTo || '', fzCc: fz.fzCc || '', fzReason: fz.fzReason || '', attachErr: attachErr };
 }
 // 補件通知信（門市，副本督導）；isRemind＝催辦
 function suppMail_(o, supp, isRemind) {
@@ -1145,6 +1146,7 @@ function storeMailOf_(store) {
 // 門市信的開場句（依狀態）
 function storeMailLead_(o, html, isNew) {
   var b = function (t) { return html ? '<b>' + t + '</b>' : t; };
+  if (isNew === 'supp') return '已收到貴門市的補件資料，' + b('總部將繼續處理') + '，內容如下：';
   if (isNew) return '已收到貴門市的修繕登記，' + b('已通知負責單位處理') + '，內容如下：';
   if (o.status === STATUS_CLOSED)  return '貴門市的修繕案件' + b('已完成並結案') + '，內容如下：';
   if (o.status === '處理中')        return '貴門市的修繕案件' + b('已開始處理') + '，內容如下：';
@@ -1163,14 +1165,15 @@ function saveStoreEmails_(body) {
   }
   return { saved: true };
 }
-// isNew=true：門市剛送出的新案（受理信，副本督導）；否則為狀態變更通知（督導另有一封進度信）
+// isNew=true：門市剛送出的新案（受理信，副本督導）；isNew='supp'：門市補件完成的確認信（副本督導）；
+// 否則為狀態變更通知（督導另有一封進度信）
 function franchiseeEmailNotify_(o, isNew) {
   var to = storeMailOf_(o.store);
   var cc = isNew ? String(emailFor_(o.supervisor) || '').trim() : '';
   if (!to && cc) { to = cc; cc = ''; }            // 門市信箱查不到 → 新案受理信至少寄督導
   if (!to) return { fzEmailed: false, fzReason: '門店資料表找不到「' + o.store + '」的門市Email' };
   var closed = o.status === STATUS_CLOSED;
-  var subject = '【UG修繕｜' + (isNew ? '已受理' : o.status) + '】' + o.store + '｜' + o.equipment;
+  var subject = '【UG修繕｜' + (isNew === 'supp' ? '已收到補件' : isNew ? '已受理' : o.status) + '】' + o.store + '｜' + o.equipment;
   var opt = { to: to, subject: subject, body: franchiseeBody_(o, closed, isNew), htmlBody: franchiseeBodyHtml_(o, closed, isNew) };
   if (cc && cc.toLowerCase() !== to.toLowerCase()) opt.cc = cc;
   MailApp.sendEmail(opt);
