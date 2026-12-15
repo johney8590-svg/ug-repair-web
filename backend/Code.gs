@@ -252,7 +252,12 @@ function createRepair_(body) {
   var unitRes = { unitEmailed: false };
   try { unitRes = unitEmailNotify_(row, '新修繕案件'); } catch (e) { unitRes = { unitEmailed: false, unitReason: String(e) }; }
 
-  return { id: id, supervisor: supervisor, pushCode: pushCode, unitEmailed: unitRes.unitEmailed, unitTo: unitRes.unitTo || '' };
+  // 新案 → 受理信寄門市（副本督導），讓門市留有案號可追蹤
+  var rcRes = { fzEmailed: false };
+  try { rcRes = franchiseeEmailNotify_(row, true); } catch (e) { rcRes = { fzEmailed: false, fzReason: String(e) }; }
+
+  return { id: id, supervisor: supervisor, pushCode: pushCode, unitEmailed: unitRes.unitEmailed, unitTo: unitRes.unitTo || '', unitReason: unitRes.unitReason || '',
+           fzEmailed: rcRes.fzEmailed, fzTo: rcRes.fzTo || '', fzCc: rcRes.fzCc || '', fzReason: rcRes.fzReason || '' };
 }
 
 // ─────────────────────── 更新（狀態/進度）───────────────────────
@@ -927,8 +932,9 @@ function storeMailOf_(store) {
   return map[normStore_(String(store || '').replace(/\s+/g, ' '))] || String(infoOf_('STORE_EMAILS', store) || '').trim();
 }
 // 門市信的開場句（依狀態）
-function storeMailLead_(o, html) {
+function storeMailLead_(o, html, isNew) {
   var b = function (t) { return html ? '<b>' + t + '</b>' : t; };
+  if (isNew) return '已收到貴門市的修繕登記，' + b('已通知負責單位處理') + '，內容如下：';
   if (o.status === STATUS_CLOSED)  return '貴門市的修繕案件' + b('已完成並結案') + '，內容如下：';
   if (o.status === '處理中')        return '貴門市的修繕案件' + b('已開始處理') + '，內容如下：';
   if (o.status === STATUS_UNIT)    return '貴門市的修繕案件' + b('已轉由「' + (o.handleUnit || '-') + '」負責處理') + '，內容如下：';
@@ -946,14 +952,18 @@ function saveStoreEmails_(body) {
   }
   return { saved: true };
 }
-function franchiseeEmailNotify_(o) {
+// isNew=true：門市剛送出的新案（受理信，副本督導）；否則為狀態變更通知（督導另有一封進度信）
+function franchiseeEmailNotify_(o, isNew) {
   var to = storeMailOf_(o.store);
+  var cc = isNew ? String(emailFor_(o.supervisor) || '').trim() : '';
+  if (!to && cc) { to = cc; cc = ''; }            // 門市信箱查不到 → 新案受理信至少寄督導
   if (!to) return { fzEmailed: false, fzReason: '門店資料表找不到「' + o.store + '」的門市Email' };
   var closed = o.status === STATUS_CLOSED;
-  var subject = '【UG修繕｜' + o.status + '】' + o.store + '｜' + o.equipment;
-  MailApp.sendEmail({ to: to, subject: subject,
-    body: franchiseeBody_(o, closed), htmlBody: franchiseeBodyHtml_(o, closed) });
-  return { fzEmailed: true, fzTo: to };
+  var subject = '【UG修繕｜' + (isNew ? '已受理' : o.status) + '】' + o.store + '｜' + o.equipment;
+  var opt = { to: to, subject: subject, body: franchiseeBody_(o, closed, isNew), htmlBody: franchiseeBodyHtml_(o, closed, isNew) };
+  if (cc && cc.toLowerCase() !== to.toLowerCase()) opt.cc = cc;
+  MailApp.sendEmail(opt);
+  return { fzEmailed: true, fzTo: to, fzCc: opt.cc || '' };
 }
 // 加盟主版信件：只給對外可看的資訊（不含 Robert 備註、督導確認、管理端連結）
 function franchiseeRows_(o, closed) {
@@ -967,18 +977,18 @@ function franchiseeRows_(o, closed) {
   rows.push(['區域督導', o.supervisor || '-']);
   return rows;
 }
-function franchiseeBody_(o, closed) {
+function franchiseeBody_(o, closed, isNew) {
   var L = [greet_(o) + '：', '',
-    storeMailLead_(o, false), ''];
+    storeMailLead_(o, false, isNew), ''];
   franchiseeRows_(o, closed).forEach(function (r) { L.push(r[0] + '：' + r[1]); });
   L.push(''); L.push('如有任何問題，請聯繫區域督導。');
   L.push('（本信由 UG 門市修繕進度系統自動發送，請勿直接回覆）');
   return L.join('\n');
 }
-function franchiseeBodyHtml_(o, closed) {
+function franchiseeBodyHtml_(o, closed, isNew) {
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>'); }
   var h = '<div style="font-family:sans-serif;font-size:14px;line-height:1.7;color:#2c2c2c">';
-  h += '<p>' + esc(greet_(o)) + '：</p><p>' + storeMailLead_(o, true) + '</p>';
+  h += '<p>' + esc(greet_(o)) + '：</p><p>' + storeMailLead_(o, true, isNew) + '</p>';
   h += '<table style="border-collapse:collapse">';
   franchiseeRows_(o, closed).forEach(function (r) {
     h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc(r[0]) + '</td><td style="padding:2px 0">' + esc(r[1]) + '</td></tr>';

@@ -317,7 +317,7 @@ var STATUS_CLASS = {'待處理':'s0','處理中':'s1','更換負責單位':'s4',
 /* ====== 工具 ====== */
 function $(s){return document.querySelector(s)}
 function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
-function toast(m){var t=$('#toast');t.textContent=m;t.classList.add('show');setTimeout(function(){t.classList.remove('show')},2200)}
+var TOAST_T;function toast(m,ms){var t=$('#toast');t.style.whiteSpace='pre-line';t.style.maxWidth='92vw';t.textContent=m;t.classList.add('show');clearTimeout(TOAST_T);TOAST_T=setTimeout(function(){t.classList.remove('show')},ms||2200)}
 function showLoading(msg){$('#loadmsg').textContent=msg||'處理中，請稍候…';$('#loading').classList.add('open')}
 function hideLoading(){$('#loading').classList.remove('open')}
 function badge(s){var b=el('span','badge '+(STATUS_CLASS[s]||'s0'),s);return b}
@@ -513,7 +513,10 @@ $('#btn-submit').onclick=function(){
     contact:contact,phone:phone,occurDate:$('#f-date').value,description:desc,attachments:PHOTOS})
   .then(function(r){
     hideLoading();
-    toast('登記成功！案號 '+r.id+(r.unitEmailed?'，已 Email 通知 '+r.unitTo:''));
+    var sm='登記成功！案號 '+r.id;
+    sm+=r.unitEmailed?'\n✉ 已寄信通知負責單位：'+r.unitTo:'\n⚠ 未寄信給負責單位'+(r.unitReason?'：'+r.unitReason:'');
+    sm+=r.fzEmailed?'\n✉ 已寄受理信：'+r.fzTo+(r.fzCc?'\n　副本督導 '+r.fzCc:''):'\n⚠ 未寄受理信給門市'+(r.fzReason?'：'+r.fzReason:'');
+    toast(sm,10000);
     $('#f-desc').value=''; $('#f-equip').value=''; onItemChange(); PHOTOS=[]; $('#f-photos').value=''; $('#f-preview').innerHTML='';
     startSubmitCooldown(btn);   // 送出成功 → 10 秒內不可重複送
   }).catch(function(e){hideLoading();toast('送出失敗：'+e.message);btn.disabled=false});
@@ -756,14 +759,13 @@ function openAdminEdit(c){
       supervisorConfirm:$('#e-sconf').value,robertNote:$('#e-robert').value})
     .then(function(r){
       hideLoading();
-      var msg='已儲存';
-      if(r.unitEmailed) msg='已儲存，已 Email 通知單位（'+r.unitTo+'）';
-      else if(r.emailed) msg='已儲存，已 Email 通知督導（'+r.emailTo+'）';
-      else if(r.emailReason) msg='已儲存（未寄信：'+r.emailReason+'）';
-      else if(r.notified) msg='已儲存，已推播 LINE 群組';
-      if(r.fzEmailed) msg+='；已 Email 通知門市（'+r.fzTo+'）';
-      else if(r.fzReason) msg+='；未通知門市：'+r.fzReason;
-      toast(msg);closeModal();
+      var msg='已儲存'+(r.notified?'，已推播 LINE 群組':'');
+      if(r.fzEmailed) msg+='\n✉ 已寄信通知門市：'+r.fzTo;
+      else if(r.fzReason) msg+='\n⚠ 未寄信給門市：'+r.fzReason;
+      if(r.emailed) msg+='\n✉ 已寄信通知督導：'+r.emailTo;
+      else if(r.emailReason) msg+='\n⚠ 未寄信給督導：'+r.emailReason;
+      if(r.unitEmailed) msg+='\n✉ 已寄信通知單位：'+r.unitTo;
+      toast(msg,(r.fzEmailed||r.fzReason||r.emailed||r.emailReason||r.unitEmailed)?10000:0);closeModal();
       return api({action:'adminList',adminKey:ADMIN_KEY})})
     .then(function(r){ADMIN_DATA=r.list;renderAdmin()})
     .catch(function(e){hideLoading();toast('儲存失敗：'+e.message);save.disabled=false});
