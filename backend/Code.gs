@@ -84,7 +84,7 @@ function doPost(e) {
       case 'create':         requireToken_(body); return ok_(createRepair_(body));
       case 'submitStatus':   requireToken_(body); return ok_(submitStatus_(body));
       case 'listMine':       requireToken_(body); return ok_({ list: listMine_(body.store) });
-      case 'getAttachments': requireToken_(body); return ok_({ attachments: getAttachments_(body.repairId) });
+      case 'getAttachments': requireAdmin_(body); return ok_({ attachments: getAttachments_(body.repairId) });   // 照片／影片僅管理端可讀（門市端不提供，避免外流）
       // 管理 / 督導端
       case 'adminList':      requireAdmin_(body); return ok_({ list: adminList_() });
       case 'update':         requireAdmin_(body); return ok_(updateRepair_(body));
@@ -489,8 +489,12 @@ function deleteRepair_(id) {
   return { deleted: id };
 }
 function driveId_(url) { var m = /[?&]id=([^&]+)/.exec(String(url || '')); return m ? m[1] : ''; }
+// 門市端「我的案件」：只回傳該門市的案件，且拿掉內部欄位（Robert 備註）；照片／影片不提供，只給數量
 function listMine_(store) {
-  return adminList_().filter(function (x) { return x.store === store; });
+  return adminList_().filter(function (x) { return x.store === store; }).map(function (x) {
+    var o = {}; for (var k in x) if (k !== 'robertNote') o[k] = x[k];
+    return o;
+  });
 }
 
 // ─────────────────────── 附件（存 Drive 公開圖）───────────────────────
@@ -1044,6 +1048,7 @@ function franchiseeBody_(o, closed, isNew) {
   var L = [greet_(o) + '：', '',
     storeMailLead_(o, false, isNew), ''];
   franchiseeRows_(o, closed).forEach(function (r) { L.push(r[0] + '：' + r[1]); });
+  L.push(''); L.push('查看案件進度（我的案件）：' + mineLink_(o));
   L.push(''); L.push('如有任何問題，請聯繫區域督導。');
   L.push('（本信由 UG 門市修繕進度系統自動發送，請勿直接回覆）');
   return L.join('\n');
@@ -1056,9 +1061,17 @@ function franchiseeBodyHtml_(o, closed, isNew) {
   franchiseeRows_(o, closed).forEach(function (r) {
     h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc(r[0]) + '</td><td style="padding:2px 0">' + esc(r[1]) + '</td></tr>';
   });
-  h += '</table><p style="margin-top:14px">如有任何問題，請聯繫區域督導。</p>';
+  var link = mineLink_(o);   // 門市端「我的案件」頁（不是管理連結）
+  h += '</table><p style="margin-top:18px"><a href="' + link + '" style="display:inline-block;background:#2D5016;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:700">查看案件進度（我的案件）</a></p>';
+  h += '<p style="font-size:12px;color:#888">按鈕無法點擊時，請複製此網址到瀏覽器開啟：<br>' + esc(link) + '</p>';
+  h += '<p style="margin-top:14px">如有任何問題，請聯繫區域督導。</p>';
   h += '<p style="color:#999;font-size:12px;margin-top:16px">（本信由 UG 門市修繕進度系統自動發送，請勿直接回覆）</p></div>';
   return h;
+}
+// 門市端「我的案件」深連結：打開就選好門市、帶入案號（門市前台網址，不含管理金鑰）
+function mineLink_(o) {
+  var base = prop_('STORE_SITE_URL') || 'https://johney8590-svg.github.io/ug-repair-web/';
+  return base + '?tab=mine&store=' + encodeURIComponent(o.store || '') + '&no=' + encodeURIComponent(o.id || '');
 }
 // 信件稱呼：有加盟主姓名就用「○○○ 加盟主您好」
 function greet_(o) {

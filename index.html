@@ -427,6 +427,14 @@ function init(){
     var fu=$('#a-funit'); m.units.forEach(function(u){fu.appendChild(new Option(u,u))});
     var fe=$('#a-fequip'); m.equipment.forEach(function(eq){fe.appendChild(new Option(eq,eq))});
     onStoreChange();
+    // Email「查看案件進度」連結：?tab=mine&store=門市&no=案號 → 直接打開我的案件並帶入
+    if(q.get('tab')==='mine'){
+      var ms=$('#m-store'), ws=q.get('store')||'';
+      if(ws&&[].some.call(ms.options,function(o){return o.value===ws})) ms.value=ws;
+      $('#m-kw').value=q.get('no')||'';
+      var mt=[].slice.call(document.querySelectorAll('nav button')).filter(function(b){return b.dataset.tab==='mine'})[0];
+      if(mt) mt.click();
+    }
     if(adminP) return adminP.then(applyAdmin).catch(function(e){hideLoading();toast('管理載入失敗：'+e.message)});
   }).catch(function(e){hideLoading();toast('載入失敗：'+e.message)});
 
@@ -659,7 +667,7 @@ function caseCard(c,admin){
   d.appendChild(el('div','meta','【'+c.equipment+'】 督導：'+(c.supervisor||'-')+' · '+fmtDate(c.createdAt)));
   d.appendChild(el('div','desc',c.description));
   if(c.handleUnit) d.appendChild(el('div','meta','相關單位：'+c.handleUnit));
-  if(c.photoCount) d.appendChild(el('div','meta','📎 '+c.photoCount+' 個附件（照片/影片，點進查看）'));
+  if(c.photoCount) d.appendChild(el('div','meta',admin?'📎 '+c.photoCount+' 個附件（照片/影片，點進查看）':'📎 已上傳 '+c.photoCount+' 個附件'));
   d.onclick=function(){admin?openAdminEdit(c):openDetail(c)};
   return d;
 }
@@ -684,7 +692,9 @@ function openDetail(c){
     ['問題描述',c.description],['處理說明',c.progressNote||'-'],['修繕確認',c.repairConfirm||'-'],
     ['督導結案確認',c.supervisorConfirm||'-'],['結案日',c.closeDate||'-']];
   kv.forEach(function(p){var r=el('div','kv');r.appendChild(el('span',null,p[0]));r.appendChild(el('span',null,String(p[1]||'')));b.appendChild(r)});
-  appendHistory(b,c); appendPhotos(b,c);
+  appendHistory(b,c);
+  // 門市端「我的案件」不顯示照片／影片（避免外流），只顯示數量；附件僅管理端可查看
+  if(c.photoCount) b.appendChild(el('div','meta','📎 已上傳 '+c.photoCount+' 個附件（照片／影片僅總部可查看）'));
   var close=el('button','btn sec sm','關閉');close.style.marginTop='14px';close.onclick=closeModal;b.appendChild(close);
   openModal();
 }
@@ -697,7 +707,8 @@ function appendHistory(b,c){
   b.appendChild(box);
 }
 function appendPhotos(b,c){
-  api({action:'getAttachments',token:API_TOKEN,repairId:c.id}).then(function(r){
+  if(!IS_ADMIN) return;   // 附件只給管理端看
+  api({action:'getAttachments',adminKey:ADMIN_KEY,repairId:c.id}).then(function(r){
     if(!r.attachments.length)return;
     b.appendChild(el('label',null,'照片／影片'));
     var gallery=[];
