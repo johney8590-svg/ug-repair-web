@@ -33,6 +33,7 @@ var STATUS = ['待處理', '處理中', '更換負責單位', '待討論', '已�
 var STATUS_DISCUSS = '待討論';
 var STATUS_CLOSED  = '已結案';
 var STATUS_UNIT    = '更換負責單位';
+var STATUS_SUPP    = '待補件';   // 總部要求門市補照片／說明；只能由「要求門市補件」進入，門市補完自動回到原狀態
 
 // 報修項目（依分區）種子；每筆 [報修項目, 報修單位, 需設備編號(1/0)]
 // 可由管理端覆寫，存 Script Properties: ZONES_CONFIG。zones 順序＝物件鍵順序。
@@ -58,7 +59,7 @@ var DEFAULT_DIRECTORY = {
   '泰山明志店':'','平鎮中豐店':'','苗栗府前店':''
 };
 
-var REPAIR_HEADERS = ['id','createdAt','store','supervisor','occurDate','equipment','description','status','handleUnit','progressNote','repairConfirm','closeDate','supervisorConfirm','robertNote','statusHistory','updatedAt','zone','equipNo','contact','phone'];
+var REPAIR_HEADERS = ['id','createdAt','store','supervisor','occurDate','equipment','description','status','handleUnit','progressNote','repairConfirm','closeDate','supervisorConfirm','robertNote','statusHistory','updatedAt','zone','equipNo','contact','phone','supp'];
 var ATT_HEADERS = ['id','repairId','kind','mime','dataUrl','createdAt'];
 
 // ─────────────────────── 入口 ───────────────────────
@@ -83,6 +84,11 @@ function doPost(e) {
       case 'meta':           return ok_(meta_());
       case 'create':         requireToken_(body); return ok_(createRepair_(body));
       case 'submitStatus':   requireToken_(body); return ok_(submitStatus_(body));
+      // 補件：門市端用信件／我的案件帶的代碼讀取與送出；管理端要求、取消
+      case 'suppGet':        requireToken_(body); return ok_(suppGet_(body));
+      case 'suppSubmit':     requireToken_(body); return ok_(suppSubmit_(body));
+      case 'requestSupp':    requireAdmin_(body); return ok_(requestSupp_(body));
+      case 'cancelSupp':     requireAdmin_(body); return ok_(cancelSupp_(body));
       case 'listMine':       requireToken_(body); return ok_({ list: listMine_(body.store) });
       case 'getAttachments': requireAdmin_(body); return ok_({ attachments: getAttachments_(body.repairId) });   // 照片／影片僅管理端可讀（門市端不提供，避免外流）
       // 管理 / 督導端
@@ -141,7 +147,7 @@ function meta_() {
     zones: zones,                    // [{zone, items:[...]}]（先選分區再選項目）
     itemMeta: itemMeta_(),           // {項目:{unit, need}}（自動帶單位 + 是否強制設備編號）
     units: DEFAULT_UNITS,
-    statuses: STATUS,
+    statuses: STATUS.concat([STATUS_SUPP]),
     regions: storeRegions_(),          // {門市:區域}（來源＝門店資料表，設定頁可手動改）
     regionOrder: regionOrder_(),       // 區域顯示順序（門市下拉分組用）
     phones: storeInfo_('STORE_PHONES'),// {門市:門市電話}（登記時自動帶入）
@@ -264,7 +270,7 @@ function appendRepairRow_(body, store, item, unit, equipNo, contact, phone) {
     closeDate: '', supervisorConfirm: '', robertNote: '',
     statusHistory: JSON.stringify(hist), updatedAt: now.toISOString(),
     zone: String(body.zone || '').trim(), equipNo: equipNo,
-    contact: contact, phone: phone
+    contact: contact, phone: phone, supp: ''
   };
   sh.appendRow(REPAIR_HEADERS.map(function (h) { return row[h]; }));
   return row;
@@ -338,6 +344,8 @@ function updateRepair_(body) {
       var oldProgress = String(obj.progressNote || '');
       var oldRepair = String(obj.repairConfirm || '');
       var newStatus = body.status != null ? String(body.status) : oldStatus;
+      // 「待補件」不能用一般儲存直接切入（要走「要求門市補件」才會寄信給門市）
+      if (newStatus === STATUS_SUPP && oldStatus !== STATUS_SUPP) newStatus = oldStatus;
 
       // 手動調整「相關單位」（且有變動）→ 自動把狀態帶成「更換負責單位」→ 觸發群組通知
       var unitChanged = (body.handleUnit != null && String(body.handleUnit) !== oldUnit && String(body.handleUnit) !== '');
@@ -350,6 +358,8 @@ function updateRepair_(body) {
       if (body.repairConfirm != null)     setCell_(sh, r, 'repairConfirm', body.repairConfirm);
       if (body.supervisorConfirm != null) setCell_(sh, r, 'supervisorConfirm', body.supervisorConfirm);
       if (body.robertNote != null)        setCell_(sh, r, 'robertNote', body.robertNote);
+      // 管理端直接把「待補件」改成其他狀態 → 補件要求作廢（門市手上的補件連結失效）
+      if (oldStatus === STATUS_SUPP && newStatus !== STATUS_SUPP) setCell_(sh, r, 'supp', '');
 
       var now = new Date();
       // 結案自動補結案日
@@ -492,9 +502,142 @@ function driveId_(url) { var m = /[?&]id=([^&]+)/.exec(String(url || '')); retur
 // 門市端「我的案件」：只回傳該門市的案件，且拿掉內部欄位（Robert 備註）；照片／影片不提供，只給數量
 function listMine_(store) {
   return adminList_().filter(function (x) { return x.store === store; }).map(function (x) {
-    var o = {}; for (var k in x) if (k !== 'robertNote') o[k] = x[k];
+    var o = {}; for (var k in x) if (k !== 'robertNote' && k !== 'supp') o[k] = x[k];
+    // 待補件中的案件：帶出總部要補什麼＋補件代碼，門市可直接從「我的案件」進補件頁
+    if (x.status === STATUS_SUPP) {
+      var s = safeJson_(x.supp, null);
+      if (s && s.token) o.suppReq = { items: s.items || [], note: s.note || '', at: s.at || '', token: s.token };
+    }
     return o;
   });
+}
+
+// ─────────────────────── 補件（總部要求門市補照片／說明）───────────────────────
+function findRepair_(id) {
+  if (!id) throw new Error('缺少 id');
+  var sh = repairSheet_();
+  var data = sh.getDataRange().getValues();
+  for (var r = 1; r < data.length; r++) {
+    if (String(data[r][0]) === String(id)) return { sh: sh, r: r, obj: rowToObj_(data[0], data[r]) };
+  }
+  throw new Error('找不到案件 ' + id);
+}
+function pushHist_(f, by, from, to, note) {
+  var hist = safeJson_(f.obj.statusHistory, []);
+  hist.push({ at: new Date().toISOString(), by: by, from: from, to: to, note: note || '' });
+  setCell_(f.sh, f.r, 'statusHistory', JSON.stringify(hist));
+  setCell_(f.sh, f.r, 'updatedAt', new Date().toISOString());
+}
+function suppLink_(o, token) {
+  var base = prop_('STORE_SITE_URL') || 'https://johney8590-svg.github.io/ug-repair-web/';
+  return base + '?supp=' + encodeURIComponent(o.id) + '&t=' + encodeURIComponent(token);
+}
+// 管理端：要求門市補件（可重複呼叫＝修改並重寄）
+function requestSupp_(body) {
+  var items = (body.items || []).map(String).filter(function (x) { return x; });
+  var note = String(body.note || '').trim();
+  if (!items.length && !note) throw new Error('請勾選需補的資料或填寫說明');
+  var f = findRepair_(body.id), o = f.obj;
+  if (o.status === STATUS_CLOSED) throw new Error('已結案的案件不能要求補件');
+  var old = safeJson_(o.supp, null);
+  var prev = o.status === STATUS_SUPP ? ((old && old.prevStatus) || '處理中') : o.status;
+  var supp = { items: items, note: note, at: new Date().toISOString(), by: String(body.actor || '管理'),
+               token: Utilities.getUuid().replace(/-/g, '').slice(0, 20), prevStatus: prev, remindAt: '', remindCount: 0 };
+  setCell_(f.sh, f.r, 'supp', JSON.stringify(supp));
+  setCell_(f.sh, f.r, 'status', STATUS_SUPP);
+  pushHist_(f, supp.by, o.status, STATUS_SUPP, '要求補件：' + items.join('、') + (note ? '｜' + note : ''));
+  var from = o.status; o.status = STATUS_SUPP;
+  var mail; try { mail = suppMail_(o, supp, false); } catch (e) { mail = { emailed: false, reason: String(e && e.message || e) }; }
+  var code = 0;
+  try { code = pushLineForStore_(o.supervisor, ['📎 要求門市補件', '門市：' + o.store + '（督導：' + (o.supervisor || '-') + '）', '設備：' + o.equipment,
+    '需補資料：' + (items.join('、') || '-'), note ? '說明：' + truncate_(note, 300) : '', '狀態：' + from + ' → ' + STATUS_SUPP].filter(function (x) { return x; }).join('\n')); } catch (e) {}
+  return { id: o.id, status: STATUS_SUPP, emailed: mail.emailed, to: mail.to || '', cc: mail.cc || '', reason: mail.reason || '', notified: code === 200 };
+}
+// 管理端：取消補件要求 → 回到原本的狀態
+function cancelSupp_(body) {
+  var f = findRepair_(body.id), o = f.obj;
+  if (o.status !== STATUS_SUPP) throw new Error('此案件目前不是待補件');
+  var supp = safeJson_(o.supp, null) || {};
+  var back = supp.prevStatus || '處理中';
+  setCell_(f.sh, f.r, 'status', back);
+  setCell_(f.sh, f.r, 'supp', '');
+  pushHist_(f, String(body.actor || '管理'), STATUS_SUPP, back, '取消補件要求');
+  o.status = back;
+  var fz = { fzEmailed: false }; try { fz = franchiseeEmailNotify_(o); } catch (e) { fz = { fzEmailed: false, fzReason: String(e && e.message || e) }; }
+  return { id: o.id, status: back, fzEmailed: fz.fzEmailed, fzTo: fz.fzTo || '', fzReason: fz.fzReason || '' };
+}
+function suppCheck_(body) {
+  var f = findRepair_(body.id), supp = safeJson_(f.obj.supp, null);
+  if (f.obj.status !== STATUS_SUPP || !supp || !supp.token || String(body.t || '') !== String(supp.token))
+    throw new Error('此補件連結已失效（可能已經補過，或總部已取消補件要求）');
+  f.supp = supp; return f;
+}
+// 門市端：讀取補件要求（只給補件需要的欄位）
+function suppGet_(body) {
+  var f = suppCheck_(body), o = f.obj;
+  return { id: o.id, store: o.store, equipment: o.equipment, description: o.description,
+           items: f.supp.items || [], note: f.supp.note || '', at: f.supp.at || '' };
+}
+// 門市端：送出補件（照片／影片＋說明）→ 回到原狀態並通知總部
+function suppSubmit_(body) {
+  var lock = LockService.getScriptLock(); lock.waitLock(20000);
+  var f, o, supp, back, text, n;
+  try {
+    f = suppCheck_(body); o = f.obj; supp = f.supp;
+    var atts = body.attachments || [];
+    text = String(body.note || '').trim(); n = atts.length;
+    if (!n && !text) throw new Error('請至少上傳 1 個檔案或填寫說明');
+    back = (!supp.prevStatus || supp.prevStatus === STATUS[0]) ? '處理中' : supp.prevStatus;   // 原本還沒開始處理的 → 補完視為處理中
+    setCell_(f.sh, f.r, 'status', back);
+    setCell_(f.sh, f.r, 'supp', JSON.stringify({ items: supp.items, note: supp.note, at: supp.at, prevStatus: supp.prevStatus,
+      repliedAt: new Date().toISOString(), reply: text, files: n }));   // 代碼移除＝連結失效，避免重複補件
+    pushHist_(f, '門市', STATUS_SUPP, back, '門市已補件' + (text ? '：' + text : '') + (n ? '（附件 ' + n + ' 個）' : ''));
+  } finally { lock.releaseLock(); }
+  // 案件狀態已更新；以下附件與通知失敗都不影響「補件已送出」
+  var media = { photoUrls: [], videoLinks: [] }, attachErr = '';
+  try { media = saveAttachments_(o.id, body.attachments); } catch (e) { attachErr = String(e && e.message || e); }
+  o.status = back;
+  var code = 0;
+  try { code = pushLineForStore_(o.supervisor, ['📎 門市已補件', '門市：' + o.store + '（督導：' + (o.supervisor || '-') + '）', '設備：' + o.equipment,
+    text ? '補件說明：' + truncate_(text, 500) : '', n ? '附件：' + n + ' 個' : '', '狀態：' + STATUS_SUPP + ' → ' + back].filter(function (x) { return x; }).join('\n'),
+    media.photoUrls, media.videoLinks); } catch (e) {}
+  var chg = [['門市已補件', (text || '（未填說明）') + (n ? '｜附件 ' + n + ' 個' : '')], ['狀態變更', STATUS_SUPP + ' → ' + back]];
+  var em = { emailed: false }; try { em = emailNotify_(o, chg); } catch (e) {}
+  try { unitEmailNotify_(o, '門市已補件'); } catch (e) {}
+  return { id: o.id, status: back, notified: code === 200, emailed: em.emailed, emailTo: em.to || '', attachErr: attachErr };
+}
+// 補件通知信（門市，副本督導）；isRemind＝催辦
+function suppMail_(o, supp, isRemind) {
+  var to = storeMailOf_(o.store), cc = String(emailFor_(o.supervisor) || '').trim();
+  if (!to && cc) { to = cc; cc = ''; }
+  if (!to) return { emailed: false, reason: '門店資料表找不到「' + o.store + '」的門市Email' };
+  var link = suppLink_(o, supp.token), items = (supp.items || []).join('、') || '-';
+  var rows = [['案號', o.id], ['門市', o.store], ['報修項目', o.equipment], ['問題描述', o.description || '-'], ['需補資料', items], ['總部說明', supp.note || '-']];
+  var lead = isRemind ? '以下修繕案件仍待補件，補齊後才能繼續處理，請盡速完成：' : '總部在處理以下修繕案件時，需要門市補充資料，請點下方按鈕上傳：';
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>'); }
+  var h = '<div style="font-family:sans-serif;font-size:14px;line-height:1.7;color:#2c2c2c"><p>' + esc(greet_(o)) + '：</p><p>' + esc(lead) + '</p><table style="border-collapse:collapse">';
+  rows.forEach(function (r) { h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc(r[0]) + '</td><td style="padding:2px 0">' + esc(r[1]) + '</td></tr>'; });
+  h += '</table><p style="margin-top:18px"><a href="' + link + '" style="display:inline-block;background:#2D5016;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:700">前往補件</a></p>';
+  h += '<p style="font-size:12px;color:#888">按鈕無法點擊時，請複製此網址到瀏覽器開啟：<br>' + esc(link) + '</p>';
+  h += '<p style="color:#999;font-size:12px;margin-top:16px">（本信由 UG 門市修繕進度系統自動發送，請勿直接回覆）</p></div>';
+  var text = greet_(o) + '：\n\n' + lead + '\n\n' + rows.map(function (r) { return r[0] + '：' + r[1]; }).join('\n') + '\n\n前往補件：' + link;
+  var opt = { to: to, subject: (isRemind ? '【UG修繕｜催辦補件】' : '【UG修繕｜需補件】') + o.store + '｜' + o.equipment, body: text, htmlBody: h };
+  if (cc && cc.toLowerCase() !== to.toLowerCase()) opt.cc = cc;
+  MailApp.sendEmail(opt);
+  return { emailed: true, to: to, cc: opt.cc || '' };
+}
+// 每日催辦：待補件超過 1 天還沒補 → 再寄一次（每案最多催 3 次）；由 dailySyncStores 的每日排程順帶執行
+function suppRemind_() {
+  var sh = repairSheet_(), data = sh.getDataRange().getValues(), n = 0, now = Date.now();
+  for (var r = 1; r < data.length; r++) {
+    var o = rowToObj_(data[0], data[r]);
+    if (o.status !== STATUS_SUPP) continue;
+    var s = safeJson_(o.supp, null);
+    if (!s || !s.token || (s.remindCount || 0) >= 3) continue;
+    if (now - new Date(s.remindAt || s.at).getTime() < 20 * 3600 * 1000) continue;
+    try { if (suppMail_(o, s, true).emailed) { s.remindAt = new Date().toISOString(); s.remindCount = (s.remindCount || 0) + 1; setCell_(sh, r, 'supp', JSON.stringify(s)); n++; } } catch (e) {}
+  }
+  return n;
 }
 
 // ─────────────────────── 附件（存 Drive 公開圖）───────────────────────
@@ -838,6 +981,7 @@ function checkMasterSheet() {
 function dailySyncStores() {
   try { Logger.log('門市同步完成：' + JSON.stringify(syncStoresFromMaster_({ noFanout: true }))); }
   catch (e) { Logger.log('門市同步失敗：' + e); }
+  try { Logger.log('補件催辦寄出：' + suppRemind_() + ' 封'); } catch (e) { Logger.log('補件催辦失敗：' + e); }
 }
 
 // ─────────────────────── 督導 Email 通知 ───────────────────────
@@ -1116,8 +1260,13 @@ function rowToObj_(headers, row) {
   }
   return o;
 }
+var HEADER_COL_ = null;   // 本次執行的「欄名 → 實際欄位」對照（以試算表第一列為準，避免欄位順序與程式不一致時寫錯欄）
 function setCell_(sh, rowIdx, header, val) {
-  var c = REPAIR_HEADERS.indexOf(header); if (c < 0) return;
+  if (!HEADER_COL_) {
+    HEADER_COL_ = {};
+    try { sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].forEach(function (h, i) { h = String(h); if (h && !(h in HEADER_COL_)) HEADER_COL_[h] = i; }); } catch (e) {}
+  }
+  var c = (header in HEADER_COL_) ? HEADER_COL_[header] : REPAIR_HEADERS.indexOf(header); if (c < 0) return;
   sh.getRange(rowIdx + 1, c + 1).setValue(val);
 }
 function genId_(store, d) {

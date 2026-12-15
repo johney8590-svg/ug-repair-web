@@ -45,6 +45,9 @@
   .s2{background:#FBE2E4;color:#b21f2d}
   .s3{background:#E3F4E8;color:#1e7a37}
   .s4{background:#E3EDF7;color:#2b5a8c}
+  .s5{background:#FDEBD0;color:#a35b00}
+  .suppbox{border:1.5px dashed #c98a1b;background:#FFF8EA;border-radius:8px;padding:10px 12px;margin:12px 0;font-size:14px;line-height:1.6}
+  .suppbox b{color:#a35b00}
   .case{border:1px solid var(--line);border-radius:6px;padding:12px 14px;margin-bottom:10px;background:#fff;cursor:pointer}
   .case:hover{border-color:var(--leaf)}
   .case .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
@@ -312,7 +315,9 @@ var ADMIN_LIMIT = 300;   // 首次只載最新 300 筆；未結案不論多舊�
 
 /* ====== 狀態 ====== */
 var META = null, ADMIN_KEY = '', ADMIN_DATA = [];
-var STATUS_CLASS = {'待處理':'s0','處理中':'s1','更換負責單位':'s4','待討論':'s2','已結案':'s3'};
+var STATUS_CLASS = {'待處理':'s0','處理中':'s1','更換負責單位':'s4','待討論':'s2','已結案':'s3','待補件':'s5'};
+var SUPP_ITEMS=['現場照片','影片','設備編號／型號照片','故障狀況說明','其他'];
+function suppOf(c){ if(c.suppReq) return c.suppReq; try{ return c.supp?JSON.parse(c.supp):null }catch(e){ return null } }
 
 /* ====== 工具 ====== */
 function $(s){return document.querySelector(s)}
@@ -427,6 +432,8 @@ function init(){
     var fu=$('#a-funit'); m.units.forEach(function(u){fu.appendChild(new Option(u,u))});
     var fe=$('#a-fequip'); m.equipment.forEach(function(eq){fe.appendChild(new Option(eq,eq))});
     onStoreChange();
+    // Email「前往補件」連結：?supp=案號&t=代碼 → 直接打開補件表單
+    if(q.get('supp')&&q.get('t')) openSuppForm(q.get('supp'),q.get('t'));
     // Email「查看案件進度」連結：?tab=mine&store=門市&no=案號 → 直接打開我的案件並帶入
     if(q.get('tab')==='mine'){
       var ms=$('#m-store'), ws=q.get('store')||'';
@@ -668,6 +675,17 @@ function caseCard(c,admin){
   d.appendChild(el('div','desc',c.description));
   if(c.handleUnit) d.appendChild(el('div','meta','相關單位：'+c.handleUnit));
   if(c.photoCount) d.appendChild(el('div','meta',admin?'📎 '+c.photoCount+' 個附件（照片/影片，點進查看）':'📎 已上傳 '+c.photoCount+' 個附件'));
+  if(c.status==='待補件'){
+    var sq=suppOf(c)||{}, sb=el('div','suppbox');
+    sb.appendChild(el('b',null,'⚠ 總部要求補件：'+((sq.items||[]).join('、')||'請看說明')));
+    if(sq.note) sb.appendChild(el('div',null,sq.note));
+    if(!admin&&sq.token){
+      var go=el('button','btn sm','前往補件');go.style.marginTop='8px';
+      go.onclick=function(ev){ev.stopPropagation();openSuppForm(c.id,sq.token)};
+      sb.appendChild(go);
+    }
+    d.appendChild(sb);
+  }
   d.onclick=function(){admin?openAdminEdit(c):openDetail(c)};
   return d;
 }
@@ -837,7 +855,8 @@ function openAdminEdit(c){
   b.appendChild(copyBtn);
 
   b.appendChild(el('label','req','狀態'));
-  var sel=el('select');sel.id='e-status';META.statuses.forEach(function(s){var o=new Option(s,s);if(s===c.status)o.selected=true;sel.appendChild(o)});b.appendChild(sel);
+  var sel=el('select');sel.id='e-status';META.statuses.forEach(function(s){if(s==='待補件'&&c.status!=='待補件')return;var o=new Option(s,s);if(s===c.status)o.selected=true;sel.appendChild(o)});b.appendChild(sel);
+  appendSuppAdmin(b,c);
 
   b.appendChild(el('label',null,'相關單位（更改即自動轉「更換負責單位」並通知群組）'));
   var us=el('select');us.id='e-unit';[''].concat(META.units).forEach(function(u){var o=new Option(u||'（不指定）',u);if(u===c.handleUnit)o.selected=true;us.appendChild(o)});b.appendChild(us);
@@ -888,6 +907,142 @@ function openAdminEdit(c){
   del.onclick=function(){deleteCase(c)};
   bar2.appendChild(repush);bar2.appendChild(del);b.appendChild(bar2);
   openModal();
+}
+/* ====== 補件：管理端（要求／取消／修改重寄）====== */
+function appendSuppAdmin(b,c){
+  var sq=suppOf(c), box=el('div','suppbox');
+  if(c.status==='待補件'){
+    box.appendChild(el('b',null,'待補件中：'+(((sq&&sq.items)||[]).join('、')||'-')));
+    if(sq&&sq.note) box.appendChild(el('div',null,'說明：'+sq.note));
+    if(sq&&sq.at) box.appendChild(el('div','meta','要求時間：'+fmtDate(sq.at)+(sq.remindCount?'　已催辦 '+sq.remindCount+' 次':'')));
+    var row=el('div','row');row.style.marginTop='8px';
+    var b1=el('button','btn sec sm','修改並重寄補件通知');b1.onclick=function(){openSuppRequest(c)};
+    var b2=el('button','btn sec sm','取消補件要求');b2.onclick=function(){cancelSuppReq(c)};
+    row.appendChild(b1);row.appendChild(b2);box.appendChild(row);
+  }else{
+    if(sq&&sq.repliedAt){
+      box.appendChild(el('b',null,'門市已補件（'+fmtDate(sq.repliedAt)+'）'));
+      box.appendChild(el('div',null,(sq.reply||'（未填說明）')+(sq.files?'　｜附件 '+sq.files+' 個，見下方照片／影片':'')));
+    }
+    if(c.status!=='已結案'){
+      var rq=el('button','btn sec sm','要求門市補件');rq.style.marginTop=sq&&sq.repliedAt?'8px':'0';
+      rq.onclick=function(){openSuppRequest(c)};box.appendChild(rq);
+      box.appendChild(el('div','meta','資料不足時使用：系統會寄信請門市補照片或說明，案件暫時改為「待補件」。'));
+    }
+    if(!box.childNodes.length) return;
+  }
+  b.appendChild(box);
+}
+function openSuppRequest(c){
+  var b=$('#modal-box'), sq=(c.status==='待補件'&&suppOf(c))||{}; b.innerHTML='';
+  b.appendChild(el('h3',null,'要求門市補件｜'+c.store));
+  b.appendChild(el('div','meta','案號：'+c.id+'　【'+c.equipment+'】'));
+  b.appendChild(el('label','req','需要門市補的資料（可複選）'));
+  var wrap=el('div');
+  SUPP_ITEMS.forEach(function(it){
+    var lb=el('label');lb.style.cssText='display:flex;align-items:center;gap:8px;font-weight:400;margin:6px 0;min-height:32px';
+    var cb=el('input');cb.type='checkbox';cb.value=it;cb.className='sp-item';cb.style.cssText='width:18px;height:18px;flex:none';
+    if((sq.items||[]).indexOf(it)>=0)cb.checked=true;
+    lb.appendChild(cb);lb.appendChild(document.createTextNode(it));wrap.appendChild(lb);
+  });
+  b.appendChild(wrap);
+  addTA(b,'sp-note','給門市的說明（例：請補拍設備銘牌與漏水位置）',sq.note||'');
+  var bar=el('div','row');bar.style.marginTop='16px';
+  var send=el('button','btn','送出補件通知');
+  send.onclick=function(){
+    var items=[].slice.call(document.querySelectorAll('.sp-item')).filter(function(x){return x.checked}).map(function(x){return x.value});
+    var note=$('#sp-note').value.trim();
+    if(!items.length&&!note) return toast('請勾選需補的資料或填寫說明');
+    send.disabled=true; NX.loading('送出補件通知中',['正在寄信通知門市與督導…']);
+    api({action:'requestSupp',adminKey:ADMIN_KEY,id:c.id,items:items,note:note,actor:'後勤'})
+    .then(function(r){
+      var rows=[];
+      if(r.emailed){rows.push({ok:1,title:'已寄補件通知信',sub:r.to}); if(r.cc)rows.push({ok:1,title:'已副本給督導',sub:r.cc});}
+      else rows.push({ok:0,title:'補件通知信沒有寄出',sub:'原因：'+nxReason(r.reason)});
+      if(r.notified) rows.push({ok:1,title:'已推播 LINE 群組'});
+      closeModal();
+      NX.done({bad:!r.emailed,title:'已改為待補件',sub:'案號 '+c.id,rows:rows,foot:'門市補完後案件會自動回到原本的狀態，並通知群組與督導。'});
+      return api({action:'adminList',adminKey:ADMIN_KEY})})
+    .then(function(r){ADMIN_DATA=r.list;renderAdmin()})
+    .catch(function(e){NX.done({bad:true,title:'送出失敗',sub:String(e&&e.message||e)});send.disabled=false});
+  };
+  var back=el('button','btn sec','返回');back.onclick=function(){openAdminEdit(c)};
+  bar.appendChild(send);bar.appendChild(back);b.appendChild(bar);
+  openModal();
+}
+function cancelSuppReq(c){
+  NX.done({title:'取消補件要求？',sub:'案號 '+c.id+'\n門市收到的補件連結會失效，案件回到原本的狀態。',
+    buttons:[{label:'確定取消',primary:1,onClick:function(){
+      NX.loading('取消補件要求中',['正在更新案件並通知門市…']);
+      api({action:'cancelSupp',adminKey:ADMIN_KEY,id:c.id,actor:'後勤'})
+      .then(function(r){
+        var rows=[r.fzEmailed?{ok:1,title:'已寄信通知門市',sub:r.fzTo}:{ok:0,title:'沒有寄信給門市',sub:'原因：'+nxReason(r.fzReason)}];
+        closeModal();
+        NX.done({title:'已取消補件要求，狀態回到「'+r.status+'」',sub:'案號 '+c.id,rows:rows});
+        return api({action:'adminList',adminKey:ADMIN_KEY})})
+      .then(function(r){ADMIN_DATA=r.list;renderAdmin()})
+      .catch(function(e){NX.done({bad:true,title:'取消失敗',sub:String(e&&e.message||e)})});
+    }},{label:'返回'}]});
+}
+/* ====== 補件：門市端（從信件連結或「我的案件」進入）====== */
+var SUPP_FILES=[], SUPP_READING=0;
+function openSuppForm(id,token){
+  NX.loading('讀取補件內容',['正在讀取案件…']);
+  api({action:'suppGet',token:API_TOKEN,id:id,t:token}).then(function(r){
+    NX.close(); SUPP_FILES=[]; SUPP_READING=0;
+    var b=$('#modal-box'); b.innerHTML='';
+    b.appendChild(el('h3',null,'補件｜'+r.store));
+    b.appendChild(el('div','meta','案號：'+r.id+'　【'+r.equipment+'】'));
+    b.appendChild(el('div','desc',r.description||''));
+    var sb=el('div','suppbox');
+    sb.appendChild(el('b',null,'總部需要您補：'+((r.items||[]).join('、')||'請看說明')));
+    if(r.note) sb.appendChild(el('div',null,r.note));
+    b.appendChild(sb);
+    b.appendChild(el('label',null,'上傳照片／影片（最多 5 個，影片 20MB 內）'));
+    var fi=el('input');fi.type='file';fi.accept='image/*,video/*';fi.multiple=true;b.appendChild(fi);
+    var pv=el('div');pv.style.marginTop='8px';b.appendChild(pv);
+    fi.onchange=function(e){
+      SUPP_FILES=[]; pv.innerHTML='';
+      [].slice.call(e.target.files).slice(0,5).forEach(function(f){
+        var isVid=/^video\//.test(f.type);
+        if(isVid&&f.size>20*1024*1024){toast('影片「'+f.name+'」超過 20MB，未加入');return;}
+        var rd=new FileReader(); SUPP_READING++;
+        rd.onloadend=function(){SUPP_READING--};
+        rd.onload=function(){
+          SUPP_FILES.push({kind:isVid?'video':'photo',mime:f.type,dataUrl:rd.result});
+          var t=el(isVid?'video':'img','thumb');t.src=rd.result;if(isVid)t.muted=true;pv.appendChild(t);
+        };
+        rd.readAsDataURL(f);
+      });
+    };
+    addTA(b,'sf-note','補充說明','');
+    var bar=el('div','row');bar.style.marginTop='16px';
+    var send=el('button','btn','送出補件');
+    send.onclick=function(){
+      var note=$('#sf-note').value.trim();
+      if(SUPP_READING>0) return toast('照片／影片讀取中，請稍候再送出');
+      if(!SUPP_FILES.length&&!note) return toast('請至少上傳 1 個檔案或填寫說明');
+      send.disabled=true; NX.loading('補件送出中',['正在上傳檔案…','正在通知總部…','檔案較大時需要久一點，請再等一下…']);
+      api({action:'suppSubmit',token:API_TOKEN,id:id,t:token,note:note,attachments:SUPP_FILES})
+      .then(function(x){
+        closeModal(); SUPP_FILES=[];
+        var rows=[x.notified?{ok:1,title:'已通知總部',sub:'LINE 通知群組'}:{ok:0,title:'總部 LINE 通知沒有送出',sub:'補件已存檔，總部仍可在後台看到。'}];
+        if(x.emailed) rows.push({ok:1,title:'已寄信通知督導',sub:x.emailTo});
+        if(x.attachErr) rows.push({ok:0,title:'照片／影片沒有存成功',sub:'說明已送出，請把檔案另外傳給督導。'});
+        NX.done({title:'補件已送出',sub:'案號 '+x.id+'\n案件狀態回到「'+x.status+'」',rows:rows,foot:'請不要重複送出。可到「我的案件」查看進度。'});
+        if($('#m-store').value) renderMine();
+      })
+      .catch(function(e){
+        send.disabled=false;
+        NX.done({bad:true,title:'補件送出失敗',sub:String(e&&e.message||e),foot:'您填寫的內容還在，請確認網路後再按一次「送出補件」。'});
+      });
+    };
+    var cancel=el('button','btn sec','關閉');cancel.onclick=closeModal;
+    bar.appendChild(send);bar.appendChild(cancel);b.appendChild(bar);
+    openModal();
+  }).catch(function(e){
+    NX.done({bad:true,title:'無法補件',sub:String(e&&e.message||e)});
+  });
 }
 function addTA(b,id,label,val){b.appendChild(el('label',null,label));var t=el('textarea');t.id=id;t.value=val||'';b.appendChild(t)}
 function esc(s){var d=document.createElement('div');d.textContent=s||'';return d.innerHTML}
