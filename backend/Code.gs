@@ -82,6 +82,7 @@ function doPost(e) {
     switch (action) {
       case 'meta':           return ok_(meta_());
       case 'create':         requireToken_(body); return ok_(createRepair_(body));
+      case 'submitStatus':   requireToken_(body); return ok_(submitStatus_(body));
       case 'listMine':       requireToken_(body); return ok_({ list: listMine_(body.store) });
       case 'getAttachments': requireToken_(body); return ok_({ attachments: getAttachments_(body.repairId) });
       // 管理 / 督導端
@@ -224,6 +225,31 @@ function createRepair_(body) {
   // 報修單位：由項目自動帶入（找不到才用前端傳的）
   var unit = (im && im.unit) || body.handleUnit || '';
 
+  // 防重複：同一次送出（cid）或 10 分鐘內內容完全相同 → 回傳已成立的那一筆，不再新增
+  var cache = CacheService.getScriptCache();
+  var cid = submitCid_(body.cid);
+  var dupKey = 'dup_' + md5_([store, item, equipNo, body.description].join('|'));
+  var prior = priorSubmit_(cache, cid, dupKey);
+  if (prior) return prior;
+  // 同門市 10 秒內僅能送一筆（避免連點）
+  var rlKey = 'rl_' + store;
+  if (cache.get(rlKey)) throw new Error('送太快了，請 10 秒後再送出');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);   // 序列化建立，避免同時送出造成重複
+  var sh, supervisor, now, id, hist, row;
+  try {
+    var prior2 = priorSubmit_(cache, cid, dupKey);   // 等鎖期間，前一次送出可能剛完成
+    if (prior2) return prior2;
+    row = appendRepairRow_(body, store, item, unit, equipNo, contact, phone);
+    id = row.id; supervisor = row.supervisor;
+    rememberSubmit_(cache, cid, dupKey, { res: { id: id, supervisor: supervisor } });   // 案件已成立 → 先記下來
+    try { cache.put(rlKey, '1', 10); } catch (e) {}
+  } finally { lock.releaseLock(); }
+  return finishRepair_(body, row, cache, cid, dupKey);
+}
+// 寫入一列新案件（只做這件事，確保「成立」與否很明確）
+function appendRepairRow_(body, store, item, unit, equipNo, contact, phone) {
   var sh = repairSheet_();
   var supervisor = directory_()[store] || body.supervisor || '';
   var now = new Date();
@@ -241,12 +267,18 @@ function createRepair_(body) {
     contact: contact, phone: phone
   };
   sh.appendRow(REPAIR_HEADERS.map(function (h) { return row[h]; }));
-
+  return row;
+}
+// 案件成立後的附件與通知：任何一步失敗都不影響「案件已成立」，一律回傳成功並帶回各步結果
+function finishRepair_(body, row, cache, cid, dupKey) {
+  var id = row.id, supervisor = row.supervisor;
   // 附件（照片/影片）→ 上傳 Drive，分照片網址與影片連結
-  var media = saveAttachments_(id, body.attachments);
+  var media = { photoUrls: [], videoLinks: [] }, attachErr = '';
+  try { media = saveAttachments_(id, body.attachments); } catch (e) { attachErr = String(e && e.message || e); }
 
   // 新案 → 推播群組（照片進圖片訊息、影片以連結附在文字）
-  var pushCode = pushLineForStore_(supervisor, lineText_('new', row, '', STATUS[0]), media.photoUrls, media.videoLinks);
+  var pushCode = 0;
+  try { pushCode = pushLineForStore_(supervisor, lineText_('new', row, '', STATUS[0]), media.photoUrls, media.videoLinks); } catch (e) { pushCode = 0; }
 
   // 新案 → Email 通知相關單位（依 handleUnit 找部門信箱）
   var unitRes = { unitEmailed: false };
@@ -256,8 +288,39 @@ function createRepair_(body) {
   var rcRes = { fzEmailed: false };
   try { rcRes = franchiseeEmailNotify_(row, true); } catch (e) { rcRes = { fzEmailed: false, fzReason: String(e) }; }
 
-  return { id: id, supervisor: supervisor, pushCode: pushCode, unitEmailed: unitRes.unitEmailed, unitTo: unitRes.unitTo || '', unitReason: unitRes.unitReason || '',
+  var res = { id: id, supervisor: supervisor, pushCode: pushCode, attachErr: attachErr,
+           unitEmailed: unitRes.unitEmailed, unitTo: unitRes.unitTo || '', unitReason: unitRes.unitReason || '',
            fzEmailed: rcRes.fzEmailed, fzTo: rcRes.fzTo || '', fzCc: rcRes.fzCc || '', fzReason: rcRes.fzReason || '' };
+  rememberSubmit_(cache, cid, dupKey, { res: res, done: true });
+  return res;
+}
+// ─────────────────────── 防重複送出 ───────────────────────
+function submitCid_(v) { return String(v || '').replace(/[^\w-]/g, '').slice(0, 64); }
+function md5_(s) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, String(s), Utilities.Charset.UTF_8)
+    .map(function (b) { var x = ((b + 256) % 256).toString(16); return x.length < 2 ? '0' + x : x; }).join('');
+}
+function rememberSubmit_(cache, cid, dupKey, val) {
+  var v = JSON.stringify(val);
+  try { if (cid) cache.put('idem_' + cid, v, 21600); } catch (e) {}   // 同一次送出：6 小時內重送都認得
+  try { cache.put(dupKey, v, 600); } catch (e) {}                      // 內容完全相同：10 分鐘內視為重複
+}
+function priorSubmit_(cache, cid, dupKey) {
+  var v = null;
+  try { v = JSON.parse((cid && cache.get('idem_' + cid)) || cache.get(dupKey) || 'null'); } catch (e) { v = null; }
+  if (!v || !v.res || !v.res.id) return null;
+  var out = {}; for (var k in v.res) out[k] = v.res[k];
+  out.duplicate = true; out.pending = !v.done;
+  return out;
+}
+// 門市端送出後連線中斷時，用 cid 查「這一筆到底有沒有成立」
+function submitStatus_(body) {
+  var cid = submitCid_(body.cid), v = null;
+  try { v = JSON.parse((cid && CacheService.getScriptCache().get('idem_' + cid)) || 'null'); } catch (e) { v = null; }
+  if (!v || !v.res || !v.res.id) return { found: false };
+  var out = { found: true }; for (var k in v.res) out[k] = v.res[k];
+  out.pending = !v.done;
+  return out;
 }
 
 // ─────────────────────── 更新（狀態/進度）───────────────────────

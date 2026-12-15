@@ -318,6 +318,67 @@ var STATUS_CLASS = {'待處理':'s0','處理中':'s1','更換負責單位':'s4',
 function $(s){return document.querySelector(s)}
 function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
 var TOAST_T;function toast(m,ms){var t=$('#toast');t.style.whiteSpace='pre-line';t.style.maxWidth='92vw';t.textContent=m;t.classList.add('show');clearTimeout(TOAST_T);TOAST_T=setTimeout(function(){t.classList.remove('show')},ms||2200)}
+/* ===== 通知彈窗 NX：送出中鎖住畫面、完成後列出案號與通知對象，按「我知道了」才關閉 ===== */
+var NX=(function(){
+  var ov,box,stepEl,timers=[],busy=false;
+  function h(tag,css,txt){var e=document.createElement(tag);if(css)e.style.cssText=css;if(txt!=null)e.textContent=txt;return e}
+  function ensure(){
+    if(ov)return;
+    var st=document.createElement('style');st.textContent='@keyframes nxspin{to{transform:rotate(360deg)}}';document.head.appendChild(st);
+    ov=h('div','position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:none;align-items:center;justify-content:center;padding:16px');
+    box=h('div','background:#fff;color:#2c2c2c;border-radius:12px;width:100%;max-width:400px;max-height:88vh;overflow:auto;padding:22px 20px 18px;font-size:15px;line-height:1.6;text-align:left');
+    ov.appendChild(box);document.body.appendChild(ov);
+    window.addEventListener('beforeunload',function(e){if(busy){e.preventDefault();e.returnValue='';}});
+    document.addEventListener('keydown',function(e){if(ov.style.display!=='none'&&e.key==='Escape'){e.stopPropagation();e.preventDefault();}},true);
+  }
+  function reset(){timers.forEach(clearTimeout);timers=[];box.textContent='';stepEl=null;}
+  function close(){if(!ov)return;reset();busy=false;ov.style.display='none';}
+  function loading(title,steps){
+    ensure();reset();busy=true;
+    var w=h('div','text-align:center;padding:14px 0 8px');
+    w.appendChild(h('div','width:38px;height:38px;border-radius:50%;border:3px solid #dfe5da;border-top-color:#2D5016;animation:nxspin .9s linear infinite;margin:0 auto 14px'));
+    w.appendChild(h('div','font-size:17px;font-weight:700;margin-bottom:6px',title));
+    w.appendChild(h('div','color:#c0392b;font-weight:700;margin-bottom:12px','⚠ 請勿關閉或離開此頁面'));
+    steps=steps||[];stepEl=h('div','font-size:13.5px;color:#6b6b6b',steps[0]||'處理中，請稍候…');w.appendChild(stepEl);
+    box.appendChild(w);ov.style.display='flex';
+    steps.slice(1).forEach(function(s,i){timers.push(setTimeout(function(){if(stepEl)stepEl.textContent=s},[6000,20000,40000][i]||60000))});
+  }
+  function step(t){if(stepEl)stepEl.textContent=t}
+  // o:{bad,title,sub,rows:[{ok:1|0|-1,title,sub}],foot,buttons:[{label,primary,onClick}]}
+  function done(o){
+    ensure();reset();busy=false;
+    var hd=h('div','display:flex;align-items:center;gap:10px;margin-bottom:4px');
+    hd.appendChild(h('div','flex:none;width:28px;height:28px;border-radius:50%;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;background:'+(o.bad?'#c0392b':'#2D5016'),o.bad?'!':'✓'));
+    hd.appendChild(h('div','font-size:18px;font-weight:700',o.title));box.appendChild(hd);
+    if(o.sub)box.appendChild(h('div','color:#6b6b6b;margin:0 0 10px;white-space:pre-line',o.sub));
+    (o.rows||[]).forEach(function(r){
+      var row=h('div','display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid #e8e8e8');
+      row.appendChild(h('div','flex:none;width:20px;text-align:center;font-weight:700;color:'+(r.ok>0?'#2D5016':(r.ok<0?'#8a6d00':'#c0392b')),r.ok>0?'✓':(r.ok<0?'…':'⚠')));
+      var b=h('div','min-width:0');b.appendChild(h('div','',r.title));
+      if(r.sub)b.appendChild(h('div','font-size:13px;color:#6b6b6b;word-break:break-all;white-space:pre-line',r.sub));
+      row.appendChild(b);box.appendChild(row);
+    });
+    if(o.foot)box.appendChild(h('div','font-size:13px;color:#6b6b6b;margin:12px 0 0;white-space:pre-line',o.foot));
+    var bar=h('div','display:flex;gap:10px;margin-top:16px');
+    (o.buttons&&o.buttons.length?o.buttons:[{label:'我知道了',primary:1}]).forEach(function(bt){
+      var b=h('button','flex:1;min-height:44px;border-radius:6px;font-size:15px;font-weight:700;cursor:pointer;'+(bt.primary?'background:#2D5016;color:#fff;border:1px solid #2D5016':'background:#fff;color:#2D5016;border:1px solid #2D5016'),bt.label);
+      b.type='button';b.onclick=function(){close();if(bt.onClick)bt.onClick();};bar.appendChild(b);
+    });
+    box.appendChild(bar);ov.style.display='flex';
+  }
+  return {loading:loading,step:step,done:done,close:close};
+})();
+// 寄信失敗原因 → 門市看得懂的說法
+function nxReason(s){s=String(s||'');return /send_mail|權限|permission|authoriz/i.test(s)?'系統寄信權限未開啟，請通知總部':(s||'原因不明');}
+function newCid(){return 'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);}
+function findSubmitted(cid,n){
+  n=n||0; if(n>=3) return Promise.resolve(null);
+  NX.step('連線不穩，正在向系統確認案件是否已成立…（'+(n+1)+'/3）');
+  return new Promise(function(res){setTimeout(res,2500)})
+    .then(function(){return api({action:'submitStatus',token:API_TOKEN,cid:cid})})
+    .then(function(r){return r&&r.found?r:findSubmitted(cid,n+1)},function(){return findSubmitted(cid,n+1)});
+}
+var SUBMIT_CID='';
 function showLoading(msg){$('#loadmsg').textContent=msg||'處理中，請稍候…';$('#loading').classList.add('open')}
 function hideLoading(){$('#loading').classList.remove('open')}
 function badge(s){var b=el('span','badge '+(STATUS_CLASS[s]||'s0'),s);return b}
@@ -508,18 +569,46 @@ $('#btn-submit').onclick=function(){
     return toast('請至少上傳 1 張照片或 1 段影片');
   }
   if(SUBMIT_COOLDOWN) return toast('剛送出過，請稍候再送（避免重複送件）');
-  var btn=this; btn.disabled=true; showLoading('案件送出中，請稍候…');
-  api({action:'create',token:API_TOKEN,store:store,equipment:item,zone:$('#f-zone').value,equipNo:equipNo,
+  var btn=this; btn.disabled=true;
+  if(!SUBMIT_CID) SUBMIT_CID=newCid();          // 同一次送出用同一個代碼；失敗重送時後端認得，不會變兩筆
+  var cid=SUBMIT_CID, errMsg='';
+  NX.loading('案件送出中',['正在上傳照片並建立案件…','正在通知負責單位並寄出通知信…','照片或影片較大時需要久一點，請再等一下…']);
+  api({action:'create',token:API_TOKEN,cid:cid,store:store,equipment:item,zone:$('#f-zone').value,equipNo:equipNo,
     contact:contact,phone:phone,occurDate:$('#f-date').value,description:desc,attachments:PHOTOS})
+  .catch(function(e){
+    errMsg=String(e&&e.message||e);
+    // 後端明確擋下（送太快、必填）就不用查；其餘（斷線、逾時）先確認案件有沒有成立，避免門市重送變兩筆
+    if(/送太快|必填|需填寫|請至少/.test(errMsg)) return null;
+    return findSubmitted(cid);
+  })
   .then(function(r){
-    hideLoading();
-    var sm='登記成功！案號 '+r.id;
-    sm+=r.unitEmailed?'\n✉ 已寄信通知負責單位：'+r.unitTo:'\n⚠ 未寄信給負責單位'+(r.unitReason?'：'+r.unitReason:'');
-    sm+=r.fzEmailed?'\n✉ 已寄受理信：'+r.fzTo+(r.fzCc?'\n　副本督導 '+r.fzCc:''):'\n⚠ 未寄受理信給門市'+(r.fzReason?'：'+r.fzReason:'');
-    toast(sm,10000);
-    $('#f-desc').value=''; $('#f-equip').value=''; onItemChange(); PHOTOS=[]; $('#f-photos').value=''; $('#f-preview').innerHTML='';
+    if(!r||!r.id){
+      btn.disabled=false;
+      NX.done({bad:true,title:'送出失敗，案件沒有成立',
+        sub:/送太快|必填|需填寫|請至少/.test(errMsg)?errMsg:'系統目前查不到這筆案件。',
+        foot:'您填寫的內容和照片都還在，請確認網路後再按一次「送出登記」。\n如果剛才那筆其實已經成立，系統會認得，不會變成兩筆。'});
+      return;
+    }
+    SUBMIT_CID='';
+    var dup=r.duplicate&&!errMsg, rows=[];
+    if(r.pending) rows.push({ok:-1,title:'通知寄送結果尚未確認',sub:'案件已成立，通知可能還在寄送中。'});
+    else{
+      rows.push(r.pushCode===200?{ok:1,title:'已通知總部',sub:'LINE 通知群組'}:{ok:0,title:'總部 LINE 通知沒有送出',sub:'案件已成立，總部仍可在後台看到。'});
+      rows.push(r.unitEmailed?{ok:1,title:'已寄信通知負責單位',sub:r.unitTo}:{ok:0,title:'沒有寄信給負責單位',sub:'原因：'+nxReason(r.unitReason)});
+      if(r.fzEmailed){rows.push({ok:1,title:'已寄受理信',sub:r.fzTo}); if(r.fzCc)rows.push({ok:1,title:'已副本給督導',sub:r.fzCc});}
+      else rows.push({ok:0,title:'受理信沒有寄出',sub:'原因：'+nxReason(r.fzReason)});
+      if(r.attachErr) rows.push({ok:0,title:'照片／影片沒有存成功',sub:'案件已成立，請把照片另外傳給督導。'});
+    }
+    NX.done({title:dup?'這筆案件先前已成立':'案件已成立',
+      sub:'案號 '+r.id+(dup?'\n內容與剛才送出的相同，系統沒有重複建立。':''),
+      rows:rows,foot:'案件已成立，請不要重複送出。\n可到「我的案件」用案號查看進度。'});
+    try{ $('#f-desc').value=''; $('#f-equip').value=''; onItemChange(); PHOTOS=[]; $('#f-photos').value=''; $('#f-preview').innerHTML=''; }catch(e){}
     startSubmitCooldown(btn);   // 送出成功 → 10 秒內不可重複送
-  }).catch(function(e){hideLoading();toast('送出失敗：'+e.message);btn.disabled=false});
+  })
+  .catch(function(e){   // 最後防線：任何未預期錯誤都不能讓畫面卡在「送出中」
+    btn.disabled=false;
+    NX.done({bad:true,title:'畫面發生問題',sub:'請到「我的案件」確認這筆是否已成立，再決定要不要重送。',foot:String(e&&e.message||e)});
+  });
 };
 // 10 秒重複送件保護（倒數顯示）
 var SUBMIT_COOLDOWN=false, SUBMIT_LABEL=($('#btn-submit')?$('#btn-submit').textContent:'送出登記');
@@ -752,23 +841,25 @@ function openAdminEdit(c){
   var bar=el('div','row');bar.style.marginTop='16px';
   var save=el('button','btn','儲存並通知督導');
   save.onclick=function(){
-    save.disabled=true; showLoading('儲存並通知中，請稍候…');
+    save.disabled=true; NX.loading('儲存並通知中',['正在儲存案件…','狀態有變更時會寄信通知門市、督導與相關單位…']);
     api({action:'update',adminKey:ADMIN_KEY,id:c.id,actor:'後勤',
       status:$('#e-status').value,handleUnit:$('#e-unit').value,
       progressNote:$('#e-note').value,repairConfirm:$('#e-repair').value,
       supervisorConfirm:$('#e-sconf').value,robertNote:$('#e-robert').value})
     .then(function(r){
-      hideLoading();
-      var msg='已儲存'+(r.notified?'，已推播 LINE 群組':'');
-      if(r.fzEmailed) msg+='\n✉ 已寄信通知門市：'+r.fzTo;
-      else if(r.fzReason) msg+='\n⚠ 未寄信給門市：'+r.fzReason;
-      if(r.emailed) msg+='\n✉ 已寄信通知督導：'+r.emailTo;
-      else if(r.emailReason) msg+='\n⚠ 未寄信給督導：'+r.emailReason;
-      if(r.unitEmailed) msg+='\n✉ 已寄信通知單位：'+r.unitTo;
-      toast(msg,(r.fzEmailed||r.fzReason||r.emailed||r.emailReason||r.unitEmailed)?10000:0);closeModal();
+      var rows=[];
+      if(r.notified) rows.push({ok:1,title:'已推播 LINE 群組'});
+      if(r.fzEmailed) rows.push({ok:1,title:'已寄信通知門市',sub:r.fzTo});
+      else if(r.fzReason) rows.push({ok:0,title:'沒有寄信給門市',sub:'原因：'+nxReason(r.fzReason)});
+      if(r.emailed) rows.push({ok:1,title:'已寄信通知督導',sub:r.emailTo});
+      else if(r.emailReason) rows.push({ok:0,title:'沒有寄信給督導',sub:'原因：'+nxReason(r.emailReason)});
+      if(r.unitEmailed) rows.push({ok:1,title:'已寄信通知單位',sub:r.unitTo});
+      closeModal();
+      if(rows.length) NX.done({title:'已儲存'+(r.status?'，狀態為「'+r.status+'」':''),sub:'案號 '+c.id,rows:rows});
+      else{ NX.close(); toast('已儲存'); }
       return api({action:'adminList',adminKey:ADMIN_KEY})})
     .then(function(r){ADMIN_DATA=r.list;renderAdmin()})
-    .catch(function(e){hideLoading();toast('儲存失敗：'+e.message);save.disabled=false});
+    .catch(function(e){NX.done({bad:true,title:'儲存失敗',sub:String(e&&e.message||e),foot:'內容還在畫面上，請再按一次儲存。'});save.disabled=false});
   };
   var cancel=el('button','btn sec','取消');cancel.onclick=closeModal;
   bar.appendChild(save);bar.appendChild(cancel);b.appendChild(bar);
