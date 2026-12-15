@@ -252,8 +252,8 @@
       <div style="margin-top:10px"><button class="btn sm" id="ue-save">儲存單位 Email</button></div>
     </div>
     <div class="card">
-      <h2>加盟主 Email 通知</h2>
-      <div class="hint">案件狀態改為<b>「處理中」</b>或<b>「已結案」</b>時，自動寄 Email 給該門市加盟主（含處理進度／說明、修繕確認、結案日；<b>不含</b> Robert 備註與管理端連結）。每行「<b>門市,Email</b>」（Tab 或逗號分隔，可從 Excel 貼上；多位收件人用<b>分號</b>或空白分隔）。<b>按上方「🔄 從門店資料表同步」會自動帶入</b>：「門店資料表_UG」中「直營/加盟」＝加盟的門市，取其「門市Email」與「加盟主」姓名；直營門市不寄。這裡也可手動補填或修改。</div>
+      <h2>門市 Email 通知（備用信箱）</h2>
+      <div class="hint">案件狀態<b>每次變更</b>都會自動寄 Email 給該門市（直營、加盟都寄），信箱以「門店資料表_UG」的<b>門市Email</b>欄為準；主檔查不到時才用下方清單（含處理進度／說明、修繕確認、結案日；<b>不含</b> Robert 備註與管理端連結）。每行「<b>門市,Email</b>」（Tab 或逗號分隔，可從 Excel 貼上；多位收件人用<b>分號</b>或空白分隔）。<b>按上方「🔄 從門店資料表同步」會自動帶入</b>：「門店資料表_UG」中「直營/加盟」＝加盟的門市，取其「門市Email」與「加盟主」姓名；直營門市不寄。這裡也可手動補填或修改。</div>
       <textarea id="fz-list" placeholder="例：&#10;台中大里店&#9;owner@example.com&#10;新竹民生店&#9;a@example.com; b@example.com" style="min-height:160px;font-family:monospace;font-size:13px"></textarea>
       <div style="margin-top:10px"><button class="btn sm" id="fz-save">儲存加盟主 Email</button> <span class="small" id="fz-count"></span></div>
     </div>
@@ -761,8 +761,8 @@ function openAdminEdit(c){
       else if(r.emailed) msg='已儲存，已 Email 通知督導（'+r.emailTo+'）';
       else if(r.emailReason) msg='已儲存（未寄信：'+r.emailReason+'）';
       else if(r.notified) msg='已儲存，已推播 LINE 群組';
-      if(r.fzEmailed) msg+='；已 Email 通知加盟主（'+r.fzTo+'）';
-      else if(r.fzReason) msg+='；未通知加盟主：'+r.fzReason;
+      if(r.fzEmailed) msg+='；已 Email 通知門市（'+r.fzTo+'）';
+      else if(r.fzReason) msg+='；未通知門市：'+r.fzReason;
       toast(msg);closeModal();
       return api({action:'adminList',adminKey:ADMIN_KEY})})
     .then(function(r){ADMIN_DATA=r.list;renderAdmin()})

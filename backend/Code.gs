@@ -323,14 +323,16 @@ function updateRepair_(body) {
       }
 
       // Email 通知：處理進度 / 修繕部門處理確認 有新增或變更 → 寄信給該案件督導
+      //   2026-12：狀態有變更時也寄（信中多一列「狀態變更」）
       var emailRes = { emailed: false };
-      if (changes.length) {
-        try { emailRes = emailNotify_(obj, changes); } catch (e) { emailRes = { emailed: false, reason: String(e) }; }
+      var supChanges = statusChanged ? [['狀態變更', oldStatus + ' → ' + newStatus]].concat(changes) : changes;
+      if (supChanges.length) {
+        try { emailRes = emailNotify_(obj, supChanges); } catch (e) { emailRes = { emailed: false, reason: String(e) }; }
       }
 
-      // 狀態改為「處理中」或「已結案」→ Email 通知該門市加盟主
+      // 狀態有變更（任何狀態）→ Email 通知該門市（信箱＝門店資料表「門市Email」，直營、加盟都寄）
       var fzRes = { fzEmailed: false };
-      if (statusChanged && FRANCHISEE_NOTIFY_STATUS.indexOf(newStatus) >= 0) {
+      if (statusChanged) {
         try { fzRes = franchiseeEmailNotify_(obj); } catch (e) { fzRes = { fzEmailed: false, fzReason: String(e) }; }
       }
 
@@ -894,9 +896,45 @@ function emailBodyHtml_(o, changes) {
   return h;
 }
 // ─────────────────────── 加盟主 Email 通知 ───────────────────────
-// 狀態改成以下其中之一時，寄信給該門市加盟主（門市 → Email 存 Script Properties: STORE_EMAILS）
-// 直營門市不填 Email 即不寄。多位收件人用逗號分隔。
-var FRANCHISEE_NOTIFY_STATUS = ['處理中', '已結案'];
+// 2026-12 起：案件狀態每次變更都寄信給該門市（直營、加盟都寄），讓門市能追蹤案件。
+// 門市信箱＝「門店資料表_UG」的「門市Email」欄（快取 6 小時）；主檔查不到才退回設定頁手動填的 STORE_EMAILS。
+function storeMailOf_(store) {
+  var cache = CacheService.getScriptCache(), map = null;
+  try { map = JSON.parse(cache.get('STORE_MAIL_MASTER') || 'null'); } catch (e) { map = null; }
+  if (!map) {
+    map = {};
+    try {
+      var values = masterSheet_().getDataRange().getValues();
+      var hr = -1, cStore = -1, cMail = -1;
+      for (var i = 0; i < Math.min(values.length, 12); i++) {
+        var row = values[i].map(function (x) { return String(x == null ? '' : x).replace(/\s/g, ''); });
+        if (row.indexOf('門市') >= 0) {
+          hr = i; cStore = row.indexOf('門市'); cMail = row.indexOf('門市Email');
+          if (cMail < 0) cMail = row.map(function (x) { return /mail|信箱/i.test(x); }).indexOf(true);
+          break;
+        }
+      }
+      if (hr >= 0 && cMail >= 0) {
+        for (var r = hr + 1; r < values.length; r++) {
+          var n = normStore_(String(values[r][cStore] == null ? '' : values[r][cStore]).replace(/\s+/g, ' '));
+          var m = String(values[r][cMail] == null ? '' : values[r][cMail]).replace(/\s+/g, '').trim();
+          if (n && m.indexOf('@') > 0) map[n] = m;      // 同店兩列（直營→加盟）以後面的為準
+        }
+      }
+      cache.put('STORE_MAIL_MASTER', JSON.stringify(map), 21600);
+    } catch (e) { map = {}; }
+  }
+  return map[normStore_(String(store || '').replace(/\s+/g, ' '))] || String(infoOf_('STORE_EMAILS', store) || '').trim();
+}
+// 門市信的開場句（依狀態）
+function storeMailLead_(o, html) {
+  var b = function (t) { return html ? '<b>' + t + '</b>' : t; };
+  if (o.status === STATUS_CLOSED)  return '貴門市的修繕案件' + b('已完成並結案') + '，內容如下：';
+  if (o.status === '處理中')        return '貴門市的修繕案件' + b('已開始處理') + '，內容如下：';
+  if (o.status === STATUS_UNIT)    return '貴門市的修繕案件' + b('已轉由「' + (o.handleUnit || '-') + '」負責處理') + '，內容如下：';
+  if (o.status === STATUS_DISCUSS) return '貴門市的修繕案件' + b('需進一步討論處理方式') + '，確認後會再通知，內容如下：';
+  return '貴門市的修繕案件狀態已更新為' + b('「' + o.status + '」') + '，內容如下：';
+}
 function saveStoreEmails_(body) {
   if (body.emails != null) {
     var out = {};
@@ -909,10 +947,10 @@ function saveStoreEmails_(body) {
   return { saved: true };
 }
 function franchiseeEmailNotify_(o) {
-  var to = String(infoOf_('STORE_EMAILS', o.store) || '').trim();
-  if (!to) return { fzEmailed: false, fzReason: '門市「' + o.store + '」未設定加盟主 Email' };
+  var to = storeMailOf_(o.store);
+  if (!to) return { fzEmailed: false, fzReason: '門店資料表找不到「' + o.store + '」的門市Email' };
   var closed = o.status === STATUS_CLOSED;
-  var subject = '【UG修繕｜' + (closed ? '已結案' : '處理中') + '】' + o.store + '｜' + o.equipment;
+  var subject = '【UG修繕｜' + o.status + '】' + o.store + '｜' + o.equipment;
   MailApp.sendEmail({ to: to, subject: subject,
     body: franchiseeBody_(o, closed), htmlBody: franchiseeBodyHtml_(o, closed) });
   return { fzEmailed: true, fzTo: to };
@@ -931,7 +969,7 @@ function franchiseeRows_(o, closed) {
 }
 function franchiseeBody_(o, closed) {
   var L = [greet_(o) + '：', '',
-    closed ? '貴門市的修繕案件已完成並結案，內容如下：' : '貴門市的修繕案件已開始處理，內容如下：', ''];
+    storeMailLead_(o, false), ''];
   franchiseeRows_(o, closed).forEach(function (r) { L.push(r[0] + '：' + r[1]); });
   L.push(''); L.push('如有任何問題，請聯繫區域督導。');
   L.push('（本信由 UG 門市修繕進度系統自動發送，請勿直接回覆）');
@@ -940,7 +978,7 @@ function franchiseeBody_(o, closed) {
 function franchiseeBodyHtml_(o, closed) {
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>'); }
   var h = '<div style="font-family:sans-serif;font-size:14px;line-height:1.7;color:#2c2c2c">';
-  h += '<p>' + esc(greet_(o)) + '：</p><p>' + (closed ? '貴門市的修繕案件<b>已完成並結案</b>，內容如下：' : '貴門市的修繕案件<b>已開始處理</b>，內容如下：') + '</p>';
+  h += '<p>' + esc(greet_(o)) + '：</p><p>' + storeMailLead_(o, true) + '</p>';
   h += '<table style="border-collapse:collapse">';
   franchiseeRows_(o, closed).forEach(function (r) {
     h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc(r[0]) + '</td><td style="padding:2px 0">' + esc(r[1]) + '</td></tr>';
@@ -952,7 +990,7 @@ function franchiseeBodyHtml_(o, closed) {
 // 信件稱呼：有加盟主姓名就用「○○○ 加盟主您好」
 function greet_(o) {
   var n = String(infoOf_('STORE_OWNERS', o.store) || '').trim();
-  return n ? (n + ' 加盟主您好') : '加盟主您好';
+  return n ? (n + ' 加盟主您好') : (o.store + ' 夥伴您好');   // 直營或未登錄加盟主姓名 → 稱呼門市
 }
 // 日期欄可能是 ISO 字串或 yyyy-MM-dd，統一顯示 yyyy-MM-dd
 function fmtYmd_(v) {
