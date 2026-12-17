@@ -554,9 +554,10 @@ function cancelSupp_(body) {
   pushHist_(f, String(body.actor || '管理'), STATUS_SUPP, back, '取消補件要求');
   o.status = back;
   o._chg = [['狀態變更', STATUS_SUPP + ' → ' + back + '（總部已取消補件要求，不需要再補件）']];
-  var fz = { fzEmailed: false }; try { fz = franchiseeEmailNotify_(o, false, true); } catch (e) { fz = { fzEmailed: false, fzReason: String(e && e.message || e) }; }
+  // 2026-12-17：取消補件不寄 Email，只推播 LINE 群組
+  var fz = { fzEmailed: false };
   var code = 0;
-  try { code = pushLineForStore_(o.supervisor, lineUpd_('↩️ 取消補件要求', o, [['狀態變更', STATUS_SUPP + ' → ' + back + '（不需要再補件）']], fz)); } catch (e) {}
+  try { code = pushLineForStore_(o.supervisor, lineUpd_('↩️ 取消補件要求', o, [['狀態變更', STATUS_SUPP + ' → ' + back + '（不需要再補件）']], null)); } catch (e) {}
   return { id: o.id, status: back, notified: code === 200, fzEmailed: fz.fzEmailed, fzTo: fz.fzTo || '', fzCc: fz.fzCc || '', fzReason: fz.fzReason || '' };
 }
 function suppCheck_(body) {
@@ -618,6 +619,7 @@ function suppMail_(o, supp, isRemind) {
 }
 // 每日催辦：待補件超過 1 天還沒補 → 再寄一次（每案最多催 3 次）；由 dailySyncStores 的每日排程順帶執行
 function suppRemind_() {
+  return 0;   // 2026-12-17：停用催辦（不再寄催辦信）。要恢復時移除這一行即可。
   var sh = repairSheet_(), data = sh.getDataRange().getValues(), n = 0, now = Date.now();
   for (var r = 1; r < data.length; r++) {
     var o = rowToObj_(data[0], data[r]);
@@ -1190,10 +1192,10 @@ function saveStoreEmails_(body) {
   return { saved: true };
 }
 // isNew=true：門市剛送出的新案（受理信）；isNew='supp'：門市補件完成的確認信；否則為狀態變更通知。
-// 2026-12-17：只寄門市（督導與總部人員看 LINE 群組）；例外＝補件相關信件（補件完成、取消補件）副本督導
+// 2026-12-17：只寄門市（督導與總部人員看 LINE 群組）。只有「要求補件」信副本督導（見 suppMail_）；ccSup 保留備用
 function franchiseeEmailNotify_(o, isNew, ccSup) {
   var to = storeMailOf_(o.store);
-  var cc = (isNew === 'supp' || ccSup) ? String(emailFor_(o.supervisor) || '').trim() : '';
+  var cc = ccSup ? String(emailFor_(o.supervisor) || '').trim() : '';
   if (!to) return { fzEmailed: false, fzReason: '門店資料表找不到「' + o.store + '」的門市Email' };
   var closed = o.status === STATUS_CLOSED;
   var subject = '【UG修繕｜' + (isNew === 'supp' ? '已收到補件' : isNew ? '已受理' : o.status) + '】' + o.store + '｜' + o.equipment;

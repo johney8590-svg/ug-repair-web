@@ -970,10 +970,10 @@ function openSuppRequest(c){
 function cancelSuppReq(c){
   NX.done({title:'取消補件要求？',sub:'案號 '+c.id+'\n門市收到的補件連結會失效，案件回到原本的狀態。',
     buttons:[{label:'確定取消',primary:1,onClick:function(){
-      NX.loading('取消補件要求中',['正在更新案件並通知門市…']);
+      NX.loading('取消補件要求中',['正在更新案件並推播 LINE 群組…']);
       api({action:'cancelSupp',adminKey:ADMIN_KEY,id:c.id,actor:'後勤'})
       .then(function(r){
-        var rows=[r.fzEmailed?{ok:1,title:'已寄信通知門市',sub:r.fzTo}:{ok:0,title:'沒有寄信給門市',sub:'原因：'+nxReason(r.fzReason)}];
+        var rows=[r.notified?{ok:1,title:'已推播 LINE 群組',sub:'取消補件不寄信'}:{ok:0,title:'LINE 群組沒有推播成功',sub:'案件已更新，請另外通知督導。'}];
         closeModal();
         NX.done({title:'已取消補件要求，狀態回到「'+r.status+'」',sub:'案號 '+c.id,rows:rows});
         return api({action:'adminList',adminKey:ADMIN_KEY})})
