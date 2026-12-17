@@ -284,7 +284,7 @@ function finishRepair_(body, row, cache, cid, dupKey) {
 
   // 新案 → 推播群組（照片進圖片訊息、影片以連結附在文字）
   var pushCode = 0;
-  try { pushCode = pushLineForStore_(supervisor, lineText_('new', row, '', STATUS[0]), media.photoUrls, media.videoLinks); } catch (e) { pushCode = 0; }
+  try { pushCode = pushLineForStore_(supervisor, { text: lineText_('new', row, '', STATUS[0]), flex: flexNew_(row) }, media.photoUrls, media.videoLinks); } catch (e) { pushCode = 0; }
 
   // 2026-12-17：新案不再寄信給相關單位與督導（總部人員看 LINE 群組即可），Email 只寄門市
   var unitRes = { unitEmailed: false };
@@ -643,8 +643,15 @@ function suppRemind_() {
     L.push(LINE_BAR_);
     L.push('請督導協助提醒門市補件（門市可從「我的案件」按「前往補件」上傳）。');
     if (cfg.link) L.push('查看：' + cfg.link);
+    var head = '⏰ 補件催辦｜' + due.length + ' 件超過 ' + SUPP_REMIND_DAYS + ' 天未補';
+    var flex = flexCard_({ head: '⏰ 補件催辦', title: due.length + ' 件超過 ' + SUPP_REMIND_DAYS + ' 天未補',
+      blocks: due.slice(0, 12).map(function (d) { return { title: d.o.store + '｜' + d.o.equipment,
+        main: '需補：' + ((d.s.items || []).join('、') || '見總部說明'), sub: '已等 ' + d.days + ' 天｜第 ' + d.n + ' 次催辦｜督導：' + (d.o.supervisor || '-') + '｜' + d.o.id }; }),
+      note: { ok: false, text: (due.length > 12 ? '（另有 ' + (due.length - 12) + ' 件未列出）' : '') + '請督導協助提醒門市補件' }, link: cfg.link, linkLabel: '查看案件' });
     var code = 0;
-    try { code = pushMessages_(cfg.token, to, [{ type: 'text', text: L.join('\n') }]); recordPush_(code, to, '補件催辦'); } catch (e) { code = 0; }
+    try { code = pushMessages_(cfg.token, to, [flexMsg_(head, flex)]); } catch (e) { code = 0; }
+    if (code !== 200) { try { code = pushMessages_(cfg.token, to, [{ type: 'text', text: L.join('\n') }]); } catch (e) { code = 0; } }
+    recordPush_(code, to, '補件催辦');
     if (code !== 200) return;   // 沒推成功就不記錄，隔天會再試
     due.forEach(function (d) {
       d.s.remindAt = new Date().toISOString(); d.s.remindCount = d.n;
@@ -722,7 +729,10 @@ function lineCfg_() {
   };
 }
 // 回傳 LINE API 的 HTTP 狀態碼（0=token 未設定），並把每次結果記到 LAST_PUSH 方便除錯
+// text 可以是純文字，或 { text, flex }（有 flex 就先送卡片；LINE 回非 200 時自動改送純文字）
 function pushLineForStore_(supervisor, text, imageUrls, videoLinks) {
+  var flex = null;
+  if (text && typeof text === 'object') { flex = text.flex || null; text = String(text.text || ''); }
   var cfg = lineCfg_();
   var to = (cfg.groups && cfg.groups[supervisor]) || cfg.fallback || '';
   if (!cfg.token) { recordPush_(0, to, 'LINE_TOKEN 未設定'); return 0; }
@@ -730,13 +740,17 @@ function pushLineForStore_(supervisor, text, imageUrls, videoLinks) {
   if (videoLinks && videoLinks.length) {
     text += '\n' + videoLinks.map(function (u) { return '🎥 影片：' + u; }).join('\n');
   }
-  var messages = [{ type: 'text', text: text }];
-  // LINE 單次最多 5 則訊息：1 文字 + 最多 4 張圖
-  (imageUrls || []).slice(0, 4).forEach(function (u) {
-    messages.push({ type: 'image', originalContentUrl: u, previewImageUrl: u });
-  });
-  var code = pushMessages_(cfg.token, to, messages);
-  recordPush_(code, to, '');
+  // LINE 單次最多 5 則訊息：1 文字（或卡片，有影片時再加 1 則影片連結）+ 圖片
+  var imgs = (imageUrls || []).map(function (u) { return { type: 'image', originalContentUrl: u, previewImageUrl: u }; });
+  var code = 0;
+  if (flex) {
+    var head = [flexMsg_(text, flex)];
+    if (videoLinks && videoLinks.length) head.push({ type: 'text', text: videoLinks.map(function (u) { return '🎥 影片：' + u; }).join('\n') });
+    try { code = pushMessages_(cfg.token, to, head.concat(imgs.slice(0, 5 - head.length))); } catch (e) { code = 0; }
+    if (code === 200) { recordPush_(code, to, 'flex'); return code; }
+  }
+  code = pushMessages_(cfg.token, to, [{ type: 'text', text: text }].concat(imgs.slice(0, 4)));
+  recordPush_(code, to, flex ? 'flex 被拒收，已改送純文字' : '');
   return code;
 }
 function recordPush_(code, to, note) {
@@ -759,6 +773,61 @@ function pushMessages_(token, to, messages) {
   });
   return res.getResponseCode();
 }
+// ===== LINE Flex Message（卡片式訊息）=====
+// 卡片結構：彩色標題列（事件＋門市／品項）→ 黃底「本次更新」區塊（粗體紅字）→ 背景資訊 → 寄信結果 → 按鈕。
+// Flex 格式若被 LINE 拒收（非 200），發送端會自動改用純文字重送，所以不會漏通知。
+function flexStr_(s, n) { s = String(s == null ? '' : s).replace(/\s+$/, ''); if (!s) s = '-'; return s.length > n ? s.slice(0, n) + '…' : s; }
+function flexColor_(head) {
+  head = String(head || '');
+  if (head.indexOf('催辦') >= 0 || head.indexOf('補件') >= 0) return '#B26A00';       // 補件相關：琥珀
+  if (head.indexOf('待討論') >= 0 || head.indexOf('無法') >= 0) return '#B21F2D';      // 需注意：紅
+  if (head.indexOf('已結案') >= 0 || head.indexOf('已處理') >= 0) return '#2D5016';    // 完成：深綠
+  return '#3A6B20';
+}
+// opt：{ head, title, changes:[[欄位,內容]], info:[[欄位,內容]], note:{ok,text}, link, linkLabel, chgTitle }
+function flexCard_(opt) {
+  var body = [];
+  if (opt.changes && opt.changes.length) {
+    var box = [{ type: 'text', text: opt.chgTitle || '★ 本次更新', size: 'xs', weight: 'bold', color: '#8A5A00' }];
+    opt.changes.slice(0, 8).forEach(function (r) {
+      box.push({ type: 'box', layout: 'vertical', margin: 'sm', contents: [
+        { type: 'text', text: flexStr_(r[0], 40), size: 'xs', color: '#8A5A00' },
+        { type: 'text', text: flexStr_(r[1], 500), size: 'md', weight: 'bold', color: '#B21F2D', wrap: true }
+      ] });
+    });
+    body.push({ type: 'box', layout: 'vertical', backgroundColor: '#FFF4CC', cornerRadius: 'md', paddingAll: 'md', contents: box });
+  }
+  (opt.blocks || []).forEach(function (b, i) {
+    if (i || body.length) body.push({ type: 'separator', margin: 'md' });
+    body.push({ type: 'box', layout: 'vertical', margin: 'md', contents: [
+      { type: 'text', text: flexStr_(b.title, 80), size: 'sm', weight: 'bold', color: '#2C2C2C', wrap: true },
+      { type: 'text', text: flexStr_(b.main, 200), size: 'sm', weight: 'bold', color: '#B21F2D', wrap: true },
+      { type: 'text', text: flexStr_(b.sub, 200), size: 'xs', color: '#888888', wrap: true }
+    ] });
+  });
+  if (opt.info && opt.info.length) {
+    if (body.length) body.push({ type: 'separator', margin: 'md' });
+    opt.info.forEach(function (r, i) {
+      body.push({ type: 'box', layout: 'baseline', spacing: 'sm', margin: i ? 'sm' : 'md', contents: [
+        { type: 'text', text: flexStr_(r[0], 20), size: 'sm', color: '#888888', flex: 2 },
+        { type: 'text', text: flexStr_(r[1], 300), size: 'sm', color: '#2C2C2C', wrap: true, flex: 5 }
+      ] });
+    });
+  }
+  if (opt.note && opt.note.text) body.push({ type: 'text', text: flexStr_(opt.note.text, 200), size: 'sm', margin: 'md', wrap: true, weight: 'bold', color: opt.note.ok ? '#2D5016' : '#B21F2D' });
+  if (!body.length) body.push({ type: 'text', text: '-', size: 'sm' });
+  var bubble = { type: 'bubble',
+    header: { type: 'box', layout: 'vertical', backgroundColor: flexColor_(opt.head), paddingAll: 'lg', contents: [
+      { type: 'text', text: flexStr_(opt.head, 60), size: 'sm', weight: 'bold', color: '#FFFFFF', wrap: true },
+      { type: 'text', text: flexStr_(opt.title, 120), size: 'lg', weight: 'bold', color: '#FFFFFF', wrap: true, margin: 'xs' }
+    ] },
+    body: { type: 'box', layout: 'vertical', paddingAll: 'lg', contents: body } };
+  if (opt.link && /^https:\/\/\S+$/.test(String(opt.link)) && String(opt.link).length <= 1000)
+    bubble.footer = { type: 'box', layout: 'vertical', contents: [
+      { type: 'button', style: 'primary', height: 'sm', color: '#2D5016', action: { type: 'uri', label: flexStr_(opt.linkLabel || '查看案件', 20), uri: String(opt.link) } } ] };
+  return bubble;
+}
+function flexMsg_(alt, bubble) { return { type: 'flex', altText: flexStr_(alt, 380), contents: bubble }; }
 // ── LINE 異動通知（聚焦版）──
 // 第 1 行＝事件｜門市｜設備（手機通知預覽就看得到）；分隔線中間只放「本次更新」；下方才是少量背景資訊。
 var LINE_HEAD_ = { discuss: '⚠️ 待討論／無法修繕', closed: '✅ 已結案', unit: '🔁 更換負責單位', progress: '📝 處理進度更新', status: '🔧 狀態更新' };
@@ -777,7 +846,23 @@ function lineUpd_(head, o, chg, mailRes) {
   L.push('案號：' + o.id);
   if (mailRes) L.push(mailRes.fzEmailed ? '✉️ 已 Email 通知門市' + (mailRes.fzCc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + truncate_(mailRes.fzReason || '原因不明', 80));
   if (cfg.link) L.push('查看：' + cfg.link);
-  return L.join('\n');
+  var info = [['問題', truncate_(o.description, 60)]];
+  if (o.progressNote && !hit['處理進度 / 說明']) info.push(['目前進度', truncate_(o.progressNote, 60)]);
+  info.push(['督導', o.supervisor || '-'], ['負責單位', o.handleUnit || '-'], ['案號', o.id]);
+  var flex = flexCard_({ head: head, title: o.store + '｜' + o.equipment,
+    changes: (chg || []).map(function (r) { return [String(r[0]).replace('狀態變更', '狀態').replace('處理進度 / 說明', '處理進度').replace('修繕部門處理確認', '修繕確認'), r[1]]; }),
+    info: info,
+    note: mailRes ? { ok: !!mailRes.fzEmailed, text: mailRes.fzEmailed ? '✉️ 已 Email 通知門市' + (mailRes.fzCc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + truncate_(mailRes.fzReason || '原因不明', 80) } : null,
+    link: cfg.link, linkLabel: '查看案件' });
+  return { text: L.join('\n'), flex: flex };   // 推播時優先用卡片，卡片被拒收才改送純文字
+}
+// 新修繕登記的卡片（文字版仍由 lineText_('new') 產生，作為通知預覽與備援）
+function flexNew_(o) {
+  var info = [['問題', truncate_(o.description, 200)]];
+  if (o.contact || o.phone) info.push(['聯絡', (o.contact || '') + (o.phone ? ' / ' + o.phone : '')]);
+  var addr = infoOf_('STORE_ADDRS', o.store); if (addr) info.push(['地址', addr]);
+  info.push(['督導', o.supervisor || '-'], ['相關單位', o.handleUnit || '-'], ['案號', o.id]);
+  return flexCard_({ head: '🆕 新修繕登記', title: o.store + '｜' + o.equipment, info: info, link: lineCfg_().link, linkLabel: '查看案件' });
 }
 function lineText_(kind, o, from, to) {
   var cfg = lineCfg_();
