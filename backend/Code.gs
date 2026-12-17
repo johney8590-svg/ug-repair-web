@@ -108,10 +108,8 @@ function doPost(e) {
       case 'getLine':        requireAdmin_(body); return ok_(getLine_());
       case 'pushTest':       requireAdmin_(body); return ok_(pushTest_(body));
       case 'capturedIds':    requireAdmin_(body); return ok_({ ids: capturedIds_() });
-      // 督導 LINE 綁定（推播時 @ 督導）
+      // 督導 LINE 對照（在營運工作台綁定；這裡唯讀）
       case 'supLineList':    requireAdmin_(body); return ok_(supLineList_());
-      case 'supLineBind':    requireAdmin_(body); return ok_(supLineBind_(body));
-      case 'supLineUnbind':  requireAdmin_(body); return ok_(supLineUnbind_(body));
       case 'supLineIds':     requireAdmin_(body); return ok_({ ids: supLineIds_() });   // 物料異常系統連動用（需管理金鑰）
       default: return err_('unknown action: ' + action);
     }
@@ -928,8 +926,6 @@ function pushTest_(body) {
   return { ok: code === 200, code: code, to: to || '(broadcast)' };
 }
 function handleWebhook_(body) {
-  // 督導在群組傳「綁定 自己的名字」→ 記成一筆待確認的綁定申請
-  (body.events || []).forEach(function (ev) { try { handleBind_(ev); } catch (e) {} });
   // 擷取群組/個人 ID，方便管理端設定推播對象
   try {
     var caps = safeJson_(prop_('CAPTURED_IDS'), []);
@@ -944,73 +940,37 @@ function handleWebhook_(body) {
 }
 function capturedIds_() { return safeJson_(prop_('CAPTURED_IDS'), []); }
 
-// ─────────────────────── 督導 LINE 綁定（推播時 @ 督導）───────────────────────
-// 流程：督導在推播群組傳「綁定 自己的名字」→ 系統向 LINE 確認他是群組成員並取得顯示名稱 → 列為待確認申請
-//      → 管理人員在設定頁把申請對到督導 → 之後該督導門市的案件推播會 @ 他。
-// SUP_LINE_IDS＝{ 督導姓名: { id, display, at } }；SUP_BIND_REQ＝[{ key, id, name, display, at }]（最多 30 筆）
-// LINE 使用者 ID 只存在後端，管理畫面只看得到顯示名稱。
-function supLineMap_()  { return safeJson_(prop_('SUP_LINE_IDS'), {}); }
-function supLineReqs_() { return safeJson_(prop_('SUP_BIND_REQ'), []); }
+// ─────────────────────── 督導 LINE 對照（推播時 @ 督導）───────────────────────
+// 綁定在「營運工作台」做（同仁在「我的帳號」用綁定碼綁定 LINE）；工作台把「督導 → LINE」同步到本試算表的隱藏分頁 sup_line，
+// 這裡只讀取（快取 5 分鐘）。LINE 使用者 ID 不會傳到前端，管理畫面只看得到姓名。
+function supLineMap_() {
+  var cache = CacheService.getScriptCache();
+  try { var c = cache.get('SUP_LINE_MAP'); if (c) return JSON.parse(c); } catch (e) {}
+  var m = {};
+  try {
+    var sh = ss_().getSheetByName('sup_line');
+    if (sh && sh.getLastRow() > 1) {
+      sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues().forEach(function (r) {
+        var sup = String(r[0] || '').trim(), id = String(r[1] || '').trim();
+        if (sup && /^U[0-9a-f]{32}$/.test(id)) m[sup] = { id: id, display: String(r[2] || ''), at: String(r[3] || '') };
+      });
+    }
+  } catch (e) { m = {}; }
+  try { cache.put('SUP_LINE_MAP', JSON.stringify(m), 300); } catch (e) {}
+  return m;
+}
 function supLineIds_() {
   var m = supLineMap_(), out = {};
   Object.keys(m).forEach(function (k) { if (m[k] && m[k].id) out[k] = m[k].id; });
   return out;
 }
-// 向 LINE 查傳訊者的顯示名稱；查不到（不是該群組成員、或 ID 是假的）回傳 null
-function lineMemberName_(token, src) {
-  var url = src.groupId ? 'https://api.line.me/v2/bot/group/' + encodeURIComponent(src.groupId) + '/member/' + encodeURIComponent(src.userId)
-          : src.roomId  ? 'https://api.line.me/v2/bot/room/' + encodeURIComponent(src.roomId) + '/member/' + encodeURIComponent(src.userId)
-          : 'https://api.line.me/v2/bot/profile/' + encodeURIComponent(src.userId);
-  var res = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
-  if (res.getResponseCode() !== 200) return null;
-  return String(safeJson_(res.getContentText(), {}).displayName || '');
-}
-function handleBind_(ev) {
-  var msg = ev.message || {}, src = ev.source || {};
-  if (ev.type !== 'message' || msg.type !== 'text' || !src.userId) return false;
-  var mt = /^\s*綁定[\s:：]*(\S.{0,29})\s*$/.exec(String(msg.text || ''));
-  if (!mt) return false;
-  var cfg = lineCfg_();
-  if (!cfg.token) return true;
-  var display = lineMemberName_(cfg.token, src);
-  if (display === null) return true;                       // LINE 查不到這位成員 → 不受理
-  var name = mt[1].replace(/\s+$/, '');
-  var reqs = supLineReqs_().filter(function (r) { return r.id !== src.userId; });   // 同一人重傳 → 以最新一筆為準
-  reqs.unshift({ key: Utilities.getUuid().replace(/-/g, '').slice(0, 10), id: src.userId, name: name, display: display, at: new Date().toISOString() });
-  setProp_('SUP_BIND_REQ', JSON.stringify(reqs.slice(0, 30)));
-  if (ev.replyToken) {
-    try {
-      UrlFetchApp.fetch('https://api.line.me/v2/bot/message/reply', { method: 'post', contentType: 'application/json',
-        headers: { Authorization: 'Bearer ' + cfg.token }, muteHttpExceptions: true,
-        payload: JSON.stringify({ replyToken: ev.replyToken, messages: [{ type: 'text', text: '✅ 已收到「' + name + '」的綁定申請，待管理人員確認後生效。' }] }) });
-    } catch (e) {}
-  }
-  return true;
-}
 function supLineList_() {
-  var m = supLineMap_();
+  try { CacheService.getScriptCache().remove('SUP_LINE_MAP'); } catch (e) {}   // 管理畫面按重新整理 → 立刻重讀
+  var m = supLineMap_(), sups = uniq_(Object.keys(directory_()).map(function (s) { return directory_()[s]; }));
   return {
-    requests: supLineReqs_().map(function (r) { return { key: r.key, name: r.name, display: r.display, at: r.at }; }),
     bound: Object.keys(m).map(function (k) { return { supervisor: k, display: m[k].display || '', at: m[k].at || '' }; }),
-    supervisors: uniq_(Object.keys(directory_()).map(function (s) { return directory_()[s]; }))
+    unbound: sups.filter(function (s) { return !m[s]; })
   };
-}
-function supLineBind_(body) {
-  var sup = String(body.supervisor || '').trim();
-  if (!sup) throw new Error('請選擇督導');
-  var reqs = supLineReqs_(), hit = reqs.filter(function (r) { return r.key === String(body.key || ''); })[0];
-  if (!hit) throw new Error('找不到這筆綁定申請（可能已處理），請重新整理');
-  var m = supLineMap_();
-  m[sup] = { id: hit.id, display: hit.display, at: new Date().toISOString() };
-  setProp_('SUP_LINE_IDS', JSON.stringify(m));
-  setProp_('SUP_BIND_REQ', JSON.stringify(reqs.filter(function (r) { return r.key !== hit.key; })));
-  return supLineList_();
-}
-function supLineUnbind_(body) {
-  var m = supLineMap_();
-  delete m[String(body.supervisor || '').trim()];
-  setProp_('SUP_LINE_IDS', JSON.stringify(m));
-  return supLineList_();
 }
 // @ 督導的文字訊息（textV2）。sups＝督導姓名陣列；沒有任何人綁定時回傳 null
 function mentionMsg_(sups, headline) {
