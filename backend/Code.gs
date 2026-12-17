@@ -54,7 +54,7 @@ var DEFAULT_DIRECTORY = {
   '羅東民權店':'林雨慈 Ivory','台北大巨蛋店':'林雨慈 Ivory','宜蘭礁溪店':'林雨慈 Ivory',
   '新店民權店':'呂韋興 Robert','台北西湖店':'呂韋興 Robert','蘆洲光華店':'呂韋興 Robert','中和南勢角店':'呂韋興 Robert','信義通化店':'呂韋興 Robert','新莊幸福店':'呂韋興 Robert','板橋中正店':'呂韋興 Robert','土城學府店':'呂韋興 Robert','汐止中興店':'呂韋興 Robert','台北大安店':'呂韋興 Robert','台北萬芳店':'呂韋興 Robert','三重正義店':'呂韋興 Robert','中山大直店':'呂韋興 Robert','永和永安市場店':'呂韋興 Robert','台北石牌店':'呂韋興 Robert','北投光明店':'呂韋興 Robert','基隆廟口店':'呂韋興 Robert','樹林中山店':'呂韋興 Robert','花蓮中山店':'呂韋興 Robert',
   '嘉義文化店':'許瑛琪 Lydia','高雄巨蛋店':'許瑛琪 Lydia','台南民生店':'許瑛琪 Lydia','斗六中山店':'許瑛琪 Lydia','高雄美麗島店':'許瑛琪 Lydia','彰化員林店':'許瑛琪 Lydia','高雄瑞隆店':'許瑛琪 Lydia','台南永康店':'許瑛琪 Lydia','台南東寧店':'許瑛琪 Lydia','虎尾林森店':'許瑛琪 Lydia','高雄鳳山店':'許瑛琪 Lydia','屏東民生店':'許瑛琪 Lydia',
-  '台中逢甲店':'林凱琳 Liisa','台中勤美店':'林凱琳 Liisa','台中大里店':'林凱琳 Liisa','台中東山店':'林凱琳 Liisa','台中北平店':'林凱琳 Liisa','彰化彰基店':'林凱琳 Liisa','台中東海店':'林凱琳 Liisa','南投復興店':'林凱琳 Liisa','台中黎明店':'林凱琳 Liisa','台中豐原店':'林凱琳 Liisa','台中中科店':'林凱琳 Liisa','台中太平店':'林凱琳 Liisa','台中大甲店':'林凱琳 Liisa','台中沙鹿店':'林凱琳 Liisa',
+  '台中逢甲店':'','台中勤美店':'','台中大里店':'','台中東山店':'','台中北平店':'','彰化彰基店':'','台中東海店':'','南投復興店':'','台中黎明店':'','台中豐原店':'','台中中科店':'','台中太平店':'','台中大甲店':'','台中沙鹿店':'',
   '中壢新生店':'劉靜蓮 Jill','新竹清大店':'劉靜蓮 Jill','中壢中原店':'劉靜蓮 Jill','新竹民生店':'劉靜蓮 Jill','桃園南崁店':'劉靜蓮 Jill','桃園中正店':'劉靜蓮 Jill','竹北博愛店':'劉靜蓮 Jill','苗栗頭份店':'劉靜蓮 Jill','桃園藝文店':'劉靜蓮 Jill','新竹金山店':'劉靜蓮 Jill','楊梅大成店':'劉靜蓮 Jill','竹北勝利店':'劉靜蓮 Jill','內壢忠孝店':'劉靜蓮 Jill','新竹新豐店':'劉靜蓮 Jill','桃園龍潭店':'劉靜蓮 Jill',
   '泰山明志店':'','平鎮中豐店':'','苗栗府前店':''
 };
@@ -1183,8 +1183,7 @@ var DEFAULT_EMAILS = {
   '呂韋興 Robert': 'Robertlu@1992sharetea.com',
   '許瑛琪 Lydia':  'lydiahsu@1992sharetea.com',
   '劉靜蓮 Jill':   'jillianliu@1992sharetea.com',
-  '劉邦鑫 Benson': 'bensonliu@1992sharetea.com',
-  '林凱琳 Liisa':  'liisalin@1992sharetea.com'
+  '劉邦鑫 Benson': 'bensonliu@1992sharetea.com'
 };
 // 預設值為底，網頁儲存的值覆寫其上
 function supervisorEmails_() {
