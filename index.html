@@ -238,7 +238,7 @@
     </div>
     <div class="card">
       <h2>督導 Email 通知</h2>
-      <div class="hint">案件管理中「處理進度／說明」或「修繕部門處理確認」<b>有新增或變更</b>時，系統會自動寄 Email 通知該案件的督導。請填每位督導的收件信箱（留空＝該督導不寄信）。門市對應哪位督導，請在上方「門市 → 督導 對照」設定。</div>
+      <div class="hint"><b>2026-12-17 起，案件通知信只寄門市，督導改看 LINE 群組，這裡的信箱目前不會收到案件通知。</b>名單先保留，之後若要恢復寄信給督導可直接沿用。門市對應哪位督導，請在上方「門市 → 督導 對照」設定。</div>
       <div id="em-list"></div>
       <div style="display:flex;gap:8px;align-items:center;margin:10px 0 0;flex-wrap:wrap">
         <input id="em-new-name" placeholder="新增督導姓名（例：謝怡均 Joyce）" style="flex:1;min-width:180px">
@@ -609,8 +609,7 @@ $('#btn-submit').onclick=function(){
     if(r.pending) rows.push({ok:-1,title:'通知寄送結果尚未確認',sub:'案件已成立，通知可能還在寄送中。'});
     else{
       rows.push(r.pushCode===200?{ok:1,title:'已通知總部',sub:'LINE 通知群組'}:{ok:0,title:'總部 LINE 通知沒有送出',sub:'案件已成立，總部仍可在後台看到。'});
-      rows.push(r.unitEmailed?{ok:1,title:'已寄信通知負責單位',sub:r.unitTo}:{ok:0,title:'沒有寄信給負責單位',sub:'原因：'+nxReason(r.unitReason)});
-      if(r.fzEmailed){rows.push({ok:1,title:'已寄受理信',sub:r.fzTo}); if(r.fzCc)rows.push({ok:1,title:'已副本給督導',sub:r.fzCc});}
+      if(r.fzEmailed){rows.push({ok:1,title:'已寄受理信到門市信箱',sub:r.fzTo});}
       else rows.push({ok:0,title:'受理信沒有寄出',sub:'原因：'+nxReason(r.fzReason)});
       if(r.attachErr) rows.push({ok:0,title:'照片／影片沒有存成功',sub:'案件已成立，請把照片另外傳給督導。'});
     }
@@ -869,21 +868,19 @@ function openAdminEdit(c){
   appendHistory(b,c); appendPhotos(b,c);
 
   var bar=el('div','row');bar.style.marginTop='16px';
-  var save=el('button','btn','儲存並通知督導');
+  var save=el('button','btn','儲存並通知');
   save.onclick=function(){
-    save.disabled=true; NX.loading('儲存並通知中',['正在儲存案件…','狀態有變更時會寄信通知門市、督導與相關單位…']);
+    save.disabled=true; NX.loading('儲存並通知中',['正在儲存案件…','有異動會推播 LINE 群組；狀態有變更時寄信通知門市…']);
     api({action:'update',adminKey:ADMIN_KEY,id:c.id,actor:'後勤',
       status:$('#e-status').value,handleUnit:$('#e-unit').value,
       progressNote:$('#e-note').value,repairConfirm:$('#e-repair').value,
       supervisorConfirm:$('#e-sconf').value,robertNote:$('#e-robert').value})
     .then(function(r){
       var rows=[];
-      if(r.notified) rows.push({ok:1,title:'已推播 LINE 群組'});
+      if(r.notified) rows.push({ok:1,title:'已推播 LINE 群組',sub:'督導與相關單位請看 LINE'});
+      else if(r.lineTried) rows.push({ok:0,title:'LINE 群組沒有推播成功',sub:'案件已儲存，請另外通知督導。'});
       if(r.fzEmailed) rows.push({ok:1,title:'已寄信通知門市',sub:r.fzTo});
       else if(r.fzReason) rows.push({ok:0,title:'沒有寄信給門市',sub:'原因：'+nxReason(r.fzReason)});
-      if(r.emailed) rows.push({ok:1,title:'已寄信通知督導',sub:r.emailTo});
-      else if(r.emailReason) rows.push({ok:0,title:'沒有寄信給督導',sub:'原因：'+nxReason(r.emailReason)});
-      if(r.unitEmailed) rows.push({ok:1,title:'已寄信通知單位',sub:r.unitTo});
       closeModal();
       if(rows.length) NX.done({title:'已儲存'+(r.status?'，狀態為「'+r.status+'」':''),sub:'案號 '+c.id,rows:rows});
       else{ NX.close(); toast('已儲存'); }
@@ -953,15 +950,15 @@ function openSuppRequest(c){
     var items=[].slice.call(document.querySelectorAll('.sp-item')).filter(function(x){return x.checked}).map(function(x){return x.value});
     var note=$('#sp-note').value.trim();
     if(!items.length&&!note) return toast('請勾選需補的資料或填寫說明');
-    send.disabled=true; NX.loading('送出補件通知中',['正在寄信通知門市與督導…']);
+    send.disabled=true; NX.loading('送出補件通知中',['正在寄信通知門市、推播 LINE 群組…']);
     api({action:'requestSupp',adminKey:ADMIN_KEY,id:c.id,items:items,note:note,actor:'後勤'})
     .then(function(r){
       var rows=[];
-      if(r.emailed){rows.push({ok:1,title:'已寄補件通知信',sub:r.to}); if(r.cc)rows.push({ok:1,title:'已副本給督導',sub:r.cc});}
+      if(r.emailed){rows.push({ok:1,title:'已寄補件通知信到門市信箱',sub:r.to});}
       else rows.push({ok:0,title:'補件通知信沒有寄出',sub:'原因：'+nxReason(r.reason)});
       if(r.notified) rows.push({ok:1,title:'已推播 LINE 群組'});
       closeModal();
-      NX.done({bad:!r.emailed,title:'已改為待補件',sub:'案號 '+c.id,rows:rows,foot:'門市補完後案件會自動回到原本的狀態，並通知群組與督導。'});
+      NX.done({bad:!r.emailed,title:'已改為待補件',sub:'案號 '+c.id,rows:rows,foot:'門市補完後案件會自動回到原本的狀態，並推播 LINE 群組。'});
       return api({action:'adminList',adminKey:ADMIN_KEY})})
     .then(function(r){ADMIN_DATA=r.list;renderAdmin()})
     .catch(function(e){NX.done({bad:true,title:'送出失敗',sub:String(e&&e.message||e)});send.disabled=false});
@@ -1027,7 +1024,7 @@ function openSuppForm(id,token){
       .then(function(x){
         closeModal(); SUPP_FILES=[];
         var rows=[x.notified?{ok:1,title:'已通知總部',sub:'LINE 通知群組'}:{ok:0,title:'總部 LINE 通知沒有送出',sub:'補件已存檔，總部仍可在後台看到。'}];
-        if(x.fzEmailed){rows.push({ok:1,title:'已寄補件確認信',sub:x.fzTo}); if(x.fzCc)rows.push({ok:1,title:'已副本給督導',sub:x.fzCc});}
+        if(x.fzEmailed){rows.push({ok:1,title:'已寄補件確認信',sub:x.fzTo});}
         else rows.push({ok:0,title:'補件確認信沒有寄出',sub:'原因：'+nxReason(x.fzReason)});
         if(x.attachErr) rows.push({ok:0,title:'照片／影片沒有存成功',sub:'說明已送出，請把檔案另外傳給督導。'});
         NX.done({title:'補件已送出',sub:'案號 '+x.id+'\n案件狀態回到「'+x.status+'」',rows:rows,foot:'請不要重複送出。可到「我的案件」查看進度。'});

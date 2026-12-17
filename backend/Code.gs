@@ -286,11 +286,10 @@ function finishRepair_(body, row, cache, cid, dupKey) {
   var pushCode = 0;
   try { pushCode = pushLineForStore_(supervisor, lineText_('new', row, '', STATUS[0]), media.photoUrls, media.videoLinks); } catch (e) { pushCode = 0; }
 
-  // 新案 → Email 通知相關單位（依 handleUnit 找部門信箱）
+  // 2026-12-17：新案不再寄信給相關單位與督導（總部人員看 LINE 群組即可），Email 只寄門市
   var unitRes = { unitEmailed: false };
-  try { unitRes = unitEmailNotify_(row, '新修繕案件'); } catch (e) { unitRes = { unitEmailed: false, unitReason: String(e) }; }
 
-  // 新案 → 受理信寄門市（副本督導），讓門市留有案號可追蹤
+  // 新案 → 受理信寄門市，讓門市留有案號可追蹤
   var rcRes = { fzEmailed: false };
   try { rcRes = franchiseeEmailNotify_(row, true); } catch (e) { rcRes = { fzEmailed: false, fzReason: String(e) }; }
 
@@ -389,41 +388,29 @@ function updateRepair_(body) {
       obj.repairConfirm = body.repairConfirm != null ? body.repairConfirm : obj.repairConfirm;
       if (newStatus === STATUS_CLOSED && !obj.closeDate) obj.closeDate = ymd_(now);
 
-      // LINE 推播：狀態改變，或「處理進度／修繕確認」有更新（狀態沒變也推）→ 一次只推一則
-      var pushed = false;
-      if (statusChanged || changes.length) {
-        var kind = !statusChanged ? 'progress'
-                 : newStatus === STATUS_DISCUSS ? 'discuss'
-                 : newStatus === STATUS_CLOSED ? 'closed'
-                 : newStatus === STATUS_UNIT ? 'unit' : 'status';
-        pushLineForStore_(obj.supervisor, lineText_(kind, obj, oldStatus, newStatus));
-        pushed = true;
-      }
+      // 本次異動清單（LINE 與門市信共用）：狀態、負責單位、處理進度、修繕確認
+      var allChg = (statusChanged ? [['狀態變更', oldStatus + ' → ' + newStatus]] : [])
+        .concat(unitChanged ? [['負責單位', (oldUnit || '（未指定）') + ' → ' + obj.handleUnit]] : [])
+        .concat(changes);
 
-      // Email 通知：處理進度 / 修繕部門處理確認 有新增或變更 → 寄信給該案件督導
-      //   2026-12：狀態有變更時也寄（信中多一列「狀態變更」）
-      var emailRes = { emailed: false };
-      var supChanges = statusChanged ? [['狀態變更', oldStatus + ' → ' + newStatus]].concat(changes) : changes;
-      if (supChanges.length) {
-        try { emailRes = emailNotify_(obj, supChanges); } catch (e) { emailRes = { emailed: false, reason: String(e) }; }
-      }
-
-      // 狀態有變更（任何狀態）→ Email 通知該門市（信箱＝門店資料表「門市Email」，直營、加盟都寄）
-      var fzRes = { fzEmailed: false };
-      if (statusChanged) {
-        // 門市信最上方的「本次更新」：狀態、進度說明、修繕確認、負責單位（都是門市可看的欄位）
-        obj._chg = supChanges.concat(unitChanged ? [['負責單位', (oldUnit || '（未指定）') + ' → ' + obj.handleUnit]] : []);
+      // Email：2026-12-17 起只寄門市（督導與相關單位看 LINE 群組）。狀態或負責單位有變更才寄。
+      var fzRes = null;
+      if (statusChanged || unitChanged) {
+        obj._chg = allChg;
         try { fzRes = franchiseeEmailNotify_(obj); } catch (e) { fzRes = { fzEmailed: false, fzReason: String(e) }; }
       }
 
-      // 更換負責單位 → Email 通知新接手的部門
-      var unitRes = { unitEmailed: false };
-      if (unitChanged) {
-        obj.handleUnit = body.handleUnit;
-        obj.status = newStatus;
-        try { unitRes = unitEmailNotify_(obj, '更換負責單位'); } catch (e) { unitRes = { unitEmailed: false, unitReason: String(e) }; }
+      // LINE 推播：有任何異動就推一則，內容聚焦「本次更新」
+      var pushed = false;
+      if (allChg.length) {
+        var kind = !statusChanged ? (unitChanged ? 'unit' : 'progress')
+                 : newStatus === STATUS_DISCUSS ? 'discuss'
+                 : newStatus === STATUS_CLOSED ? 'closed'
+                 : newStatus === STATUS_UNIT ? 'unit' : 'status';
+        try { pushed = pushLineForStore_(obj.supervisor, lineUpd_(LINE_HEAD_[kind], obj, allChg, fzRes)) === 200; } catch (e) { pushed = false; }
       }
-      return { id: id, status: newStatus, notified: pushed, emailed: emailRes.emailed, emailTo: emailRes.to || '', emailReason: emailRes.reason || '', unitEmailed: unitRes.unitEmailed, unitTo: unitRes.unitTo || '',
+      fzRes = fzRes || { fzEmailed: false };
+      return { id: id, status: newStatus, notified: pushed, lineTried: allChg.length > 0,
                fzEmailed: fzRes.fzEmailed, fzTo: fzRes.fzTo || '', fzReason: fzRes.fzReason || '' };
     }
   }
@@ -551,8 +538,9 @@ function requestSupp_(body) {
   var from = o.status; o.status = STATUS_SUPP;
   var mail; try { mail = suppMail_(o, supp, false); } catch (e) { mail = { emailed: false, reason: String(e && e.message || e) }; }
   var code = 0;
-  try { code = pushLineForStore_(o.supervisor, ['📎 要求門市補件', '門市：' + o.store + '（督導：' + (o.supervisor || '-') + '）', '設備：' + o.equipment,
-    '需補資料：' + (items.join('、') || '-'), note ? '說明：' + truncate_(note, 300) : '', '狀態：' + from + ' → ' + STATUS_SUPP].filter(function (x) { return x; }).join('\n')); } catch (e) {}
+  try { code = pushLineForStore_(o.supervisor, lineUpd_('📎 要求門市補件', o,
+    [['狀態變更', from + ' → ' + STATUS_SUPP], ['需補資料', items.join('、') || '-']].concat(note ? [['總部說明', note]] : []),
+    { fzEmailed: mail.emailed, fzReason: mail.reason })); } catch (e) {}
   return { id: o.id, status: STATUS_SUPP, emailed: mail.emailed, to: mail.to || '', cc: mail.cc || '', reason: mail.reason || '', notified: code === 200 };
 }
 // 管理端：取消補件要求 → 回到原本的狀態
@@ -567,7 +555,9 @@ function cancelSupp_(body) {
   o.status = back;
   o._chg = [['狀態變更', STATUS_SUPP + ' → ' + back + '（總部已取消補件要求，不需要再補件）']];
   var fz = { fzEmailed: false }; try { fz = franchiseeEmailNotify_(o); } catch (e) { fz = { fzEmailed: false, fzReason: String(e && e.message || e) }; }
-  return { id: o.id, status: back, fzEmailed: fz.fzEmailed, fzTo: fz.fzTo || '', fzReason: fz.fzReason || '' };
+  var code = 0;
+  try { code = pushLineForStore_(o.supervisor, lineUpd_('↩️ 取消補件要求', o, [['狀態變更', STATUS_SUPP + ' → ' + back + '（不需要再補件）']], fz)); } catch (e) {}
+  return { id: o.id, status: back, notified: code === 200, fzEmailed: fz.fzEmailed, fzTo: fz.fzTo || '', fzReason: fz.fzReason || '' };
 }
 function suppCheck_(body) {
   var f = findRepair_(body.id), supp = safeJson_(f.obj.supp, null);
@@ -600,20 +590,16 @@ function suppSubmit_(body) {
   var media = { photoUrls: [], videoLinks: [] }, attachErr = '';
   try { media = saveAttachments_(o.id, body.attachments); } catch (e) { attachErr = String(e && e.message || e); }
   o.status = back;
-  var code = 0;
-  try { code = pushLineForStore_(o.supervisor, ['📎 門市已補件', '門市：' + o.store + '（督導：' + (o.supervisor || '-') + '）', '設備：' + o.equipment,
-    text ? '補件說明：' + truncate_(text, 500) : '', n ? '附件：' + n + ' 個' : '', '狀態：' + STATUS_SUPP + ' → ' + back].filter(function (x) { return x; }).join('\n'),
-    media.photoUrls, media.videoLinks); } catch (e) {}
-  // Email：主要寄給門市（補件完成的確認，含「我的案件」連結）、副本督導；負責單位另寄一封
+  // Email：只寄門市（補件完成的確認，含「我的案件」連結）；督導與負責單位看 LINE 群組
   o._chg = [['門市補件內容', (text || '（未填說明）') + (n ? '｜附件 ' + n + ' 個' : '')], ['狀態變更', STATUS_SUPP + ' → ' + back]];
   var fz = { fzEmailed: false }; try { fz = franchiseeEmailNotify_(o, 'supp'); } catch (e) { fz = { fzEmailed: false, fzReason: String(e && e.message || e) }; }
-  try { unitEmailNotify_(o, '門市已補件'); } catch (e) {}
+  var code = 0;
+  try { code = pushLineForStore_(o.supervisor, lineUpd_('📎 門市已補件', o, o._chg, fz), media.photoUrls, media.videoLinks); } catch (e) {}
   return { id: o.id, status: back, notified: code === 200, fzEmailed: fz.fzEmailed, fzTo: fz.fzTo || '', fzCc: fz.fzCc || '', fzReason: fz.fzReason || '', attachErr: attachErr };
 }
 // 補件通知信（門市，副本督導）；isRemind＝催辦
 function suppMail_(o, supp, isRemind) {
-  var to = storeMailOf_(o.store), cc = String(emailFor_(o.supervisor) || '').trim();
-  if (!to && cc) { to = cc; cc = ''; }
+  var to = storeMailOf_(o.store);   // 只寄門市（督導看 LINE 群組）
   if (!to) return { emailed: false, reason: '門店資料表找不到「' + o.store + '」的門市Email' };
   var link = suppLink_(o, supp.token), items = (supp.items || []).join('、') || '-';
   var rows = [['案號', o.id], ['門市', o.store], ['報修項目', o.equipment], ['問題描述', o.description || '-'], ['需補資料', items], ['總部說明', supp.note || '-']];
@@ -626,9 +612,8 @@ function suppMail_(o, supp, isRemind) {
   h += '<p style="color:#999;font-size:12px;margin-top:16px">（本信由 UG 門市修繕進度系統自動發送，請勿直接回覆）</p></div>';
   var text = greet_(o) + '：\n\n' + lead + '\n\n' + rows.map(function (r) { return r[0] + '：' + r[1]; }).join('\n') + '\n\n前往補件：' + link;
   var opt = { to: to, subject: (isRemind ? '【UG修繕｜催辦補件】' : '【UG修繕｜需補件】') + o.store + '｜' + o.equipment, body: text, htmlBody: h };
-  if (cc && cc.toLowerCase() !== to.toLowerCase()) opt.cc = cc;
   MailApp.sendEmail(opt);
-  return { emailed: true, to: to, cc: opt.cc || '' };
+  return { emailed: true, to: to, cc: '' };
 }
 // 每日催辦：待補件超過 1 天還沒補 → 再寄一次（每案最多催 3 次）；由 dailySyncStores 的每日排程順帶執行
 function suppRemind_() {
@@ -742,6 +727,26 @@ function pushMessages_(token, to, messages) {
     payload: JSON.stringify(payload), muteHttpExceptions: true
   });
   return res.getResponseCode();
+}
+// ── LINE 異動通知（聚焦版）──
+// 第 1 行＝事件｜門市｜設備（手機通知預覽就看得到）；分隔線中間只放「本次更新」；下方才是少量背景資訊。
+var LINE_HEAD_ = { discuss: '⚠️ 待討論／無法修繕', closed: '✅ 已結案', unit: '🔁 更換負責單位', progress: '📝 處理進度更新', status: '🔧 狀態更新' };
+var LINE_BAR_ = '━━━━━━━━━━';
+function lineUpd_(head, o, chg, mailRes) {
+  var cfg = lineCfg_(), hit = {};
+  var L = [head + '｜' + o.store + '｜' + o.equipment, LINE_BAR_];
+  (chg || []).forEach(function (r) {
+    hit[r[0]] = 1;
+    L.push('▶ ' + String(r[0]).replace('狀態變更', '狀態').replace('處理進度 / 說明', '處理進度').replace('修繕部門處理確認', '修繕確認') + '：' + truncate_(r[1], 500));
+  });
+  L.push(LINE_BAR_);
+  L.push('問題：' + truncate_(o.description, 60));
+  if (o.progressNote && !hit['處理進度 / 說明']) L.push('目前進度：' + truncate_(o.progressNote, 60));
+  L.push('督導：' + (o.supervisor || '-') + '｜負責：' + (o.handleUnit || '-'));
+  L.push('案號：' + o.id);
+  if (mailRes) L.push(mailRes.fzEmailed ? '✉️ 已 Email 通知門市' : '⚠️ 門市通知信未寄出：' + truncate_(mailRes.fzReason || '原因不明', 80));
+  if (cfg.link) L.push('查看：' + cfg.link);
+  return L.join('\n');
 }
 function lineText_(kind, o, from, to) {
   var cfg = lineCfg_();
@@ -1183,19 +1188,16 @@ function saveStoreEmails_(body) {
   }
   return { saved: true };
 }
-// isNew=true：門市剛送出的新案（受理信，副本督導）；isNew='supp'：門市補件完成的確認信（副本督導）；
-// 否則為狀態變更通知（督導另有一封進度信）
+// isNew=true：門市剛送出的新案（受理信）；isNew='supp'：門市補件完成的確認信；否則為狀態變更通知。
+// 2026-12-17：一律只寄門市，不副本督導（督導與總部人員看 LINE 群組）
 function franchiseeEmailNotify_(o, isNew) {
   var to = storeMailOf_(o.store);
-  var cc = isNew ? String(emailFor_(o.supervisor) || '').trim() : '';
-  if (!to && cc) { to = cc; cc = ''; }            // 門市信箱查不到 → 新案受理信至少寄督導
   if (!to) return { fzEmailed: false, fzReason: '門店資料表找不到「' + o.store + '」的門市Email' };
   var closed = o.status === STATUS_CLOSED;
   var subject = '【UG修繕｜' + (isNew === 'supp' ? '已收到補件' : isNew ? '已受理' : o.status) + '】' + o.store + '｜' + o.equipment;
   var opt = { to: to, subject: subject, body: franchiseeBody_(o, closed, isNew), htmlBody: franchiseeBodyHtml_(o, closed, isNew) };
-  if (cc && cc.toLowerCase() !== to.toLowerCase()) opt.cc = cc;
   MailApp.sendEmail(opt);
-  return { fzEmailed: true, fzTo: to, fzCc: opt.cc || '' };
+  return { fzEmailed: true, fzTo: to, fzCc: '' };
 }
 // 加盟主版信件：只給對外可看的資訊（不含 Robert 備註、督導確認、管理端連結）
 function franchiseeRows_(o, closed) {
@@ -1237,10 +1239,9 @@ function mineLink_(o) {
   var base = prop_('STORE_SITE_URL') || 'https://johney8590-svg.github.io/ug-repair-web/';
   return base + '?tab=mine&store=' + encodeURIComponent(o.store || '') + '&no=' + encodeURIComponent(o.id || '');
 }
-// 信件稱呼：有加盟主姓名就用「○○○ 加盟主您好」
+// 信件稱呼：一律用店名（不用加盟主姓名）
 function greet_(o) {
-  var n = String(infoOf_('STORE_OWNERS', o.store) || '').trim();
-  return n ? (n + ' 加盟主您好') : (o.store + ' 夥伴您好');   // 直營或未登錄加盟主姓名 → 稱呼門市
+  return o.store + ' 夥伴您好';
 }
 // 日期欄可能是 ISO 字串或 yyyy-MM-dd，統一顯示 yyyy-MM-dd
 function fmtYmd_(v) {
