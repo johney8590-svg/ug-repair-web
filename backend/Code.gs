@@ -617,18 +617,46 @@ function suppMail_(o, supp, isRemind) {
   MailApp.sendEmail(opt);
   return { emailed: true, to: to, cc: opt.cc || '' };
 }
-// 每日催辦：待補件超過 1 天還沒補 → 再寄一次（每案最多催 3 次）；由 dailySyncStores 的每日排程順帶執行
+// 每日催辦（2026-12-17 改版）：只推播 LINE 群組、不寄 Email。待補件超過 3 天未補 → 催一次，之後每 3 天再催，
+// 直到門市補件完成或總部取消補件。由每日排程 dailySuppReminder 執行；同一群組當天到期的案件合併成一則。
+var SUPP_REMIND_DAYS = 3;
 function suppRemind_() {
-  return 0;   // 2026-12-17：停用催辦（不再寄催辦信）。要恢復時移除這一行即可。
-  var sh = repairSheet_(), data = sh.getDataRange().getValues(), n = 0, now = Date.now();
+  var sh = repairSheet_(), data = sh.getDataRange().getValues(), DAY = 24 * 3600 * 1000, now = Date.now();
+  var gap = SUPP_REMIND_DAYS * DAY - 3 * 3600 * 1000, cfg = lineCfg_(), byTo = {}, n = 0;
   for (var r = 1; r < data.length; r++) {
     var o = rowToObj_(data[0], data[r]);
     if (o.status !== STATUS_SUPP) continue;
     var s = safeJson_(o.supp, null);
-    if (!s || !s.token || (s.remindCount || 0) >= 3) continue;
-    if (now - new Date(s.remindAt || s.at).getTime() < 20 * 3600 * 1000) continue;
-    try { if (suppMail_(o, s, true).emailed) { s.remindAt = new Date().toISOString(); s.remindCount = (s.remindCount || 0) + 1; setCell_(sh, r, 'supp', JSON.stringify(s)); n++; } } catch (e) {}
+    if (!s || !s.token) continue;
+    if (now - new Date(s.remindAt || s.at).getTime() < gap) continue;
+    var to = (cfg.groups && cfg.groups[o.supervisor]) || cfg.fallback || '';
+    (byTo[to] = byTo[to] || []).push({ r: r, o: o, s: s, n: (s.remindCount || 0) + 1,
+      days: Math.max(SUPP_REMIND_DAYS, Math.round((now - new Date(s.at).getTime()) / DAY)) });
   }
+  Object.keys(byTo).forEach(function (to) {
+    var due = byTo[to];
+    var L = ['⏰ 補件催辦｜' + due.length + ' 件超過 ' + SUPP_REMIND_DAYS + ' 天未補', LINE_BAR_];
+    due.forEach(function (d) {
+      L.push('▶ ' + d.o.store + '｜' + d.o.equipment + '（' + d.o.id + '）');
+      L.push('　需補：' + ((d.s.items || []).join('、') || '見總部說明') + '｜已等 ' + d.days + ' 天｜第 ' + d.n + ' 次催辦｜督導：' + (d.o.supervisor || '-'));
+    });
+    L.push(LINE_BAR_);
+    L.push('請督導協助提醒門市補件（門市可從「我的案件」按「前往補件」上傳）。');
+    if (cfg.link) L.push('查看：' + cfg.link);
+    var code = 0;
+    try { code = pushMessages_(cfg.token, to, [{ type: 'text', text: L.join('\n') }]); recordPush_(code, to, '補件催辦'); } catch (e) { code = 0; }
+    if (code !== 200) return;   // 沒推成功就不記錄，隔天會再試
+    due.forEach(function (d) {
+      d.s.remindAt = new Date().toISOString(); d.s.remindCount = d.n;
+      setCell_(sh, d.r, 'supp', JSON.stringify(d.s)); n++;
+    });
+  });
+  return n;
+}
+// 每日排程進入點（只做補件催辦，不動門市同步）。在 Apps Script「觸發條件」設定每天執行一次。
+function dailySuppReminder() {
+  var n = 0;
+  try { n = suppRemind_(); Logger.log('補件催辦：LINE 推播 ' + n + ' 件'); } catch (e) { Logger.log('補件催辦失敗：' + e); }
   return n;
 }
 
@@ -993,7 +1021,6 @@ function checkMasterSheet() {
 function dailySyncStores() {
   try { Logger.log('門市同步完成：' + JSON.stringify(syncStoresFromMaster_({ noFanout: true }))); }
   catch (e) { Logger.log('門市同步失敗：' + e); }
-  try { Logger.log('補件催辦寄出：' + suppRemind_() + ' 封'); } catch (e) { Logger.log('補件催辦失敗：' + e); }
 }
 
 // ─────────────────────── 督導 Email 通知 ───────────────────────
