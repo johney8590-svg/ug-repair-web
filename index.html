@@ -238,7 +238,7 @@
     </div>
     <div class="card">
       <h2>督導 Email 通知</h2>
-      <div class="hint"><b>2026-12-17 起，案件通知信只寄門市，督導改看 LINE 群組，這裡的信箱目前不會收到案件通知。</b>名單先保留，之後若要恢復寄信給督導可直接沿用。門市對應哪位督導，請在上方「門市 → 督導 對照」設定。</div>
+      <div class="hint"><b>2026-12-17 起，案件通知信只寄門市，督導改看 LINE 群組，這裡的信箱目前只有<b>補件相關信件</b>會副本給督導，其他案件通知不寄。</b>名單先保留，之後若要恢復寄信給督導可直接沿用。門市對應哪位督導，請在上方「門市 → 督導 對照」設定。</div>
       <div id="em-list"></div>
       <div style="display:flex;gap:8px;align-items:center;margin:10px 0 0;flex-wrap:wrap">
         <input id="em-new-name" placeholder="新增督導姓名（例：謝怡均 Joyce）" style="flex:1;min-width:180px">
@@ -950,11 +950,11 @@ function openSuppRequest(c){
     var items=[].slice.call(document.querySelectorAll('.sp-item')).filter(function(x){return x.checked}).map(function(x){return x.value});
     var note=$('#sp-note').value.trim();
     if(!items.length&&!note) return toast('請勾選需補的資料或填寫說明');
-    send.disabled=true; NX.loading('送出補件通知中',['正在寄信通知門市、推播 LINE 群組…']);
+    send.disabled=true; NX.loading('送出補件通知中',['正在寄信通知門市（副本督導）、推播 LINE 群組…']);
     api({action:'requestSupp',adminKey:ADMIN_KEY,id:c.id,items:items,note:note,actor:'後勤'})
     .then(function(r){
       var rows=[];
-      if(r.emailed){rows.push({ok:1,title:'已寄補件通知信到門市信箱',sub:r.to});}
+      if(r.emailed){rows.push({ok:1,title:'已寄補件通知信到門市信箱',sub:r.to}); if(r.cc)rows.push({ok:1,title:'已副本給督導',sub:r.cc});}
       else rows.push({ok:0,title:'補件通知信沒有寄出',sub:'原因：'+nxReason(r.reason)});
       if(r.notified) rows.push({ok:1,title:'已推播 LINE 群組'});
       closeModal();
@@ -1024,7 +1024,7 @@ function openSuppForm(id,token){
       .then(function(x){
         closeModal(); SUPP_FILES=[];
         var rows=[x.notified?{ok:1,title:'已通知總部',sub:'LINE 通知群組'}:{ok:0,title:'總部 LINE 通知沒有送出',sub:'補件已存檔，總部仍可在後台看到。'}];
-        if(x.fzEmailed){rows.push({ok:1,title:'已寄補件確認信',sub:x.fzTo});}
+        if(x.fzEmailed){rows.push({ok:1,title:'已寄補件確認信',sub:x.fzTo}); if(x.fzCc)rows.push({ok:1,title:'已副本給督導',sub:x.fzCc});}
         else rows.push({ok:0,title:'補件確認信沒有寄出',sub:'原因：'+nxReason(x.fzReason)});
         if(x.attachErr) rows.push({ok:0,title:'照片／影片沒有存成功',sub:'說明已送出，請把檔案另外傳給督導。'});
         NX.done({title:'補件已送出',sub:'案號 '+x.id+'\n案件狀態回到「'+x.status+'」',rows:rows,foot:'請不要重複送出。可到「我的案件」查看進度。'});
