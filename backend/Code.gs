@@ -779,10 +779,13 @@ function pushMessages_(token, to, messages) {
 function flexStr_(s, n) { s = String(s == null ? '' : s).replace(/\s+$/, ''); if (!s) s = '-'; return s.length > n ? s.slice(0, n) + '…' : s; }
 function flexColor_(head) {
   head = String(head || '');
-  if (head.indexOf('催辦') >= 0 || head.indexOf('補件') >= 0) return '#B26A00';       // 補件相關：琥珀
-  if (head.indexOf('待討論') >= 0 || head.indexOf('無法') >= 0) return '#B21F2D';      // 需注意：紅
-  if (head.indexOf('已結案') >= 0 || head.indexOf('已處理') >= 0) return '#2D5016';    // 完成：深綠
-  return '#3A6B20';
+  if (head.indexOf('催辦') >= 0) return '#D84315';                                        // 補件催辦：橘紅（逾期要追）
+  if (head.indexOf('補件') >= 0) return '#B26A00';                                        // 補件相關：琥珀
+  if (head.indexOf('待討論') >= 0 || head.indexOf('無法') >= 0) return '#AD1457';         // 卡關需決策：桃紅
+  if (head.indexOf('已結案') >= 0 || head.indexOf('已處理') >= 0) return '#2E7D32';       // 完成：綠（只有完成用綠）
+  if (head.indexOf('更換負責單位') >= 0 || head.indexOf('處理方式變更') >= 0) return '#6A1B9A';   // 處理方向改變：紫
+  if (head.indexOf('🆕') >= 0 || head.indexOf('新修繕') >= 0) return '#1565C0';           // 新登記／新案件：藍
+  return '#455A64';                                                                       // 例行狀態／進度更新：灰藍
 }
 // opt：{ head, title, changes:[[欄位,內容]], info:[[欄位,內容]], note:{ok,text}, link, linkLabel, chgTitle }
 function flexCard_(opt) {
