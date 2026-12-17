@@ -288,6 +288,17 @@
       <div id="ln-capbox" class="hint" style="margin-top:10px"></div>
       <div class="hint" style="margin-top:14px">取得群組 ID：把官方帳號加進 LINE 群 → 在群裡隨意發一句 → 按上方「擷取的…ID」即可看到 groupId，填入上方「推播群組 ID」欄位。</div>
     </div>
+    <div class="card">
+      <h2>督導 LINE 綁定（推播時 @ 督導）</h2>
+      <div class="hint">綁定後，該督導負責門市的案件推播會在群組裡 <b>@ 他</b>，物料異常系統也會一起套用。<br>
+        <b>步驟 1</b>：請督導在推播群組傳一則訊息「<b>綁定 自己的名字</b>」（例：綁定 Joyce），官方帳號會回覆「已收到綁定申請」。<br>
+        <b>步驟 2</b>：按下方「重新整理」，在「待確認的申請」選對應的督導後按「綁定」。</div>
+      <div class="row" style="margin-top:10px"><button class="btn gray sm" id="sl-refresh" style="flex:0 0 auto">重新整理</button></div>
+      <h3 style="font-size:14px;margin:14px 0 6px">待確認的申請</h3>
+      <div id="sl-req" class="small">載入中…</div>
+      <h3 style="font-size:14px;margin:14px 0 6px">已綁定的督導</h3>
+      <div id="sl-bound" class="small">載入中…</div>
+    </div>
   </section>
 </main>
 
@@ -470,7 +481,7 @@ function applyAdmin(r){
   if(r.emails)     fillEmails(r.emails);         else loadEmails();
   if(r.unitEmails) fillUnitEmails(r.unitEmails); else loadUnitEmails();
   if(r.line)       fillLine(r.line);             else loadLine();
-  loadStoreEmails();
+  loadStoreEmails(); loadSupLine();
   openPendingCase(); hideLoading();
 }
 // 保留舊進入點（其他地方若有呼叫仍可用）
@@ -1243,9 +1254,37 @@ function fillLine(r){
     $('#ln-last').textContent='上次推播：'+fmtDate(lp.at)+'　HTTP '+lp.code+(lp.code===200?' ✅':' ❌')+'　對象 '+(lp.to||'(廣播)')+(lp.note?'（'+lp.note+'）':'');
   }
 }
+/* ====== 督導 LINE 綁定 ====== */
+function fillSupLine(r){
+  var rq=$('#sl-req'), bd=$('#sl-bound'); rq.innerHTML=''; bd.innerHTML='';
+  if(!(r.requests||[]).length) rq.textContent='目前沒有待確認的申請。';
+  (r.requests||[]).forEach(function(q){
+    var row=el('div','row'); row.style.cssText='align-items:center;gap:8px;margin:6px 0;flex-wrap:wrap';
+    row.appendChild(el('div',null,'「'+q.name+'」｜LINE 顯示名稱：'+(q.display||'（未提供）')+'｜'+fmtDate(q.at)));
+    var sel=document.createElement('select'); sel.style.cssText='flex:0 0 auto;width:auto;min-width:150px';
+    sel.appendChild(new Option('選擇督導…',''));
+    (r.supervisors||[]).forEach(function(s){ var o=new Option(s,s); if(q.name&&s.toLowerCase().indexOf(String(q.name).toLowerCase())>=0) o.selected=true; sel.appendChild(o); });
+    var b=el('button','btn sm','綁定'); b.style.flex='0 0 auto';
+    b.onclick=function(){ if(!sel.value) return toast('請先選擇督導'); b.disabled=true;
+      api({action:'supLineBind',adminKey:ADMIN_KEY,key:q.key,supervisor:sel.value}).then(function(x){toast('已綁定 '+sel.value);fillSupLine(x)}).catch(function(e){toast(e.message);b.disabled=false}); };
+    row.appendChild(sel); row.appendChild(b); rq.appendChild(row);
+  });
+  if(!(r.bound||[]).length) bd.textContent='尚未綁定任何督導。';
+  (r.bound||[]).forEach(function(x){
+    var row=el('div','row'); row.style.cssText='align-items:center;gap:8px;margin:6px 0;flex-wrap:wrap';
+    row.appendChild(el('div',null,x.supervisor+'　→　LINE：'+(x.display||'（未提供）')+'｜'+fmtDate(x.at)));
+    var b=el('button','btn gray sm','解除'); b.style.flex='0 0 auto';
+    b.onclick=function(){ b.disabled=true; api({action:'supLineUnbind',adminKey:ADMIN_KEY,supervisor:x.supervisor}).then(function(y){toast('已解除 '+x.supervisor);fillSupLine(y)}).catch(function(e){toast(e.message);b.disabled=false}); };
+    row.appendChild(b); bd.appendChild(row);
+  });
+}
+function loadSupLine(){
+  api({action:'supLineList',adminKey:ADMIN_KEY}).then(fillSupLine).catch(function(e){$('#sl-req').textContent='載入失敗：'+e.message;$('#sl-bound').textContent='';});
+}
 function loadLine(){
   api({action:'getLine',adminKey:ADMIN_KEY}).then(fillLine).catch(function(){});
 }
+$('#sl-refresh').onclick=function(){$('#sl-req').textContent='載入中…';loadSupLine()};
 $('#ln-save').onclick=function(){
   // 不再依督導分流，groups 清空 → 後端一律推播到下方群組
   var payload={action:'saveLine',adminKey:ADMIN_KEY,groups:{},fallback:$('#ln-fallback').value.trim(),link:$('#ln-link').value.trim()};

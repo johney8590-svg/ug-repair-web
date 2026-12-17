@@ -108,6 +108,11 @@ function doPost(e) {
       case 'getLine':        requireAdmin_(body); return ok_(getLine_());
       case 'pushTest':       requireAdmin_(body); return ok_(pushTest_(body));
       case 'capturedIds':    requireAdmin_(body); return ok_({ ids: capturedIds_() });
+      // 督導 LINE 綁定（推播時 @ 督導）
+      case 'supLineList':    requireAdmin_(body); return ok_(supLineList_());
+      case 'supLineBind':    requireAdmin_(body); return ok_(supLineBind_(body));
+      case 'supLineUnbind':  requireAdmin_(body); return ok_(supLineUnbind_(body));
+      case 'supLineIds':     requireAdmin_(body); return ok_({ ids: supLineIds_() });   // 物料異常系統連動用（需管理金鑰）
       default: return err_('unknown action: ' + action);
     }
   } catch (ex) {
@@ -648,9 +653,9 @@ function suppRemind_() {
       blocks: due.slice(0, 12).map(function (d) { return { title: d.o.store + '｜' + d.o.equipment,
         main: '需補：' + ((d.s.items || []).join('、') || '見總部說明'), sub: '已等 ' + d.days + ' 天｜第 ' + d.n + ' 次催辦｜督導：' + (d.o.supervisor || '-') + '｜' + d.o.id }; }),
       note: { ok: false, text: (due.length > 12 ? '（另有 ' + (due.length - 12) + ' 件未列出）' : '') + '請督導協助提醒門市補件' }, link: cfg.link, linkLabel: '查看案件' });
-    var code = 0;
-    try { code = pushMessages_(cfg.token, to, [flexMsg_(head, flex)]); } catch (e) { code = 0; }
-    if (code !== 200) { try { code = pushMessages_(cfg.token, to, [{ type: 'text', text: L.join('\n') }]); } catch (e) { code = 0; } }
+    var at = null; try { at = to ? mentionMsg_(due.map(function (d) { return d.o.supervisor; }), head) : null; } catch (e) { at = null; }
+    var fm = flexMsg_(head, flex), tm = { type: 'text', text: L.join('\n') };
+    var code = pushVariants_(cfg.token, to, (at ? [{ tag: '@+flex', msgs: [at, fm] }] : []).concat([{ tag: 'flex', msgs: [fm] }], at ? [{ tag: '@+text', msgs: [at, tm] }] : [], [{ tag: 'text', msgs: [tm] }])).code;
     recordPush_(code, to, '補件催辦');
     if (code !== 200) return;   // 沒推成功就不記錄，隔天會再試
     due.forEach(function (d) {
@@ -742,16 +747,21 @@ function pushLineForStore_(supervisor, text, imageUrls, videoLinks) {
   }
   // LINE 單次最多 5 則訊息：1 文字（或卡片，有影片時再加 1 則影片連結）+ 圖片
   var imgs = (imageUrls || []).map(function (u) { return { type: 'image', originalContentUrl: u, previewImageUrl: u }; });
-  var code = 0;
+  // 該督導已綁定 LINE → 先送一則 @ 他的文字，再接卡片（@ 只能放在文字訊息、且只在群組有效）
+  var tl = String(text || '').split('\n'), hl = tl[0] + (tl[0].indexOf('｜') < 0 && tl[1] ? '｜' + tl[1].replace(/^門市：/, '').replace(/（督導：.*$/, '') : '');   // @ 那一則帶「事件｜門市」
+  var at = null; try { at = to ? mentionMsg_([supervisor], hl) : null; } catch (e) { at = null; }
+  var plain = [{ type: 'text', text: text }], variants = [];
   if (flex) {
     var head = [flexMsg_(text, flex)];
     if (videoLinks && videoLinks.length) head.push({ type: 'text', text: videoLinks.map(function (u) { return '🎥 影片：' + u; }).join('\n') });
-    try { code = pushMessages_(cfg.token, to, head.concat(imgs.slice(0, 5 - head.length))); } catch (e) { code = 0; }
-    if (code === 200) { recordPush_(code, to, 'flex'); return code; }
+    if (at) variants.push({ tag: '@+flex', msgs: [at].concat(head, imgs) });
+    variants.push({ tag: 'flex', msgs: head.concat(imgs) });
   }
-  code = pushMessages_(cfg.token, to, [{ type: 'text', text: text }].concat(imgs.slice(0, 4)));
-  recordPush_(code, to, flex ? 'flex 被拒收，已改送純文字' : '');
-  return code;
+  if (at) variants.push({ tag: '@+text', msgs: [at].concat(plain, imgs) });
+  variants.push({ tag: 'text', msgs: plain.concat(imgs.slice(0, 4)) });
+  var r = pushVariants_(cfg.token, to, variants);
+  recordPush_(r.code, to, r.used);
+  return r.code;
 }
 function recordPush_(code, to, note) {
   try {
@@ -825,6 +835,7 @@ function flexCard_(opt) {
       { type: 'text', text: flexStr_(opt.title, 120), size: 'lg', weight: 'bold', color: '#FFFFFF', wrap: true, margin: 'xs' }
     ] },
     body: { type: 'box', layout: 'vertical', paddingAll: 'lg', contents: body } };
+  if (opt.sub) bubble.header.contents.push({ type: 'text', text: flexStr_(opt.sub, 60), size: 'xs', color: '#FFFFFF', margin: 'sm' });   // 標題列第三行：督導
   if (opt.link && /^https:\/\/\S+$/.test(String(opt.link)) && String(opt.link).length <= 1000)
     bubble.footer = { type: 'box', layout: 'vertical', contents: [
       { type: 'button', style: 'primary', height: 'sm', color: '#2D5016', action: { type: 'uri', label: flexStr_(opt.linkLabel || '查看案件', 20), uri: String(opt.link) } } ] };
@@ -852,7 +863,7 @@ function lineUpd_(head, o, chg, mailRes) {
   var info = [['問題', truncate_(o.description, 60)]];
   if (o.progressNote && !hit['處理進度 / 說明']) info.push(['目前進度', truncate_(o.progressNote, 60)]);
   info.push(['督導', o.supervisor || '-'], ['負責單位', o.handleUnit || '-'], ['案號', o.id]);
-  var flex = flexCard_({ head: head, title: o.store + '｜' + o.equipment,
+  var flex = flexCard_({ head: head, title: o.store + '｜' + o.equipment, sub: '督導：' + (o.supervisor || '-'),
     changes: (chg || []).map(function (r) { return [String(r[0]).replace('狀態變更', '狀態').replace('處理進度 / 說明', '處理進度').replace('修繕部門處理確認', '修繕確認'), r[1]]; }),
     info: info,
     note: mailRes ? { ok: !!mailRes.fzEmailed, text: mailRes.fzEmailed ? '✉️ 已 Email 通知門市' + (mailRes.fzCc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + truncate_(mailRes.fzReason || '原因不明', 80) } : null,
@@ -865,7 +876,7 @@ function flexNew_(o) {
   if (o.contact || o.phone) info.push(['聯絡', (o.contact || '') + (o.phone ? ' / ' + o.phone : '')]);
   var addr = infoOf_('STORE_ADDRS', o.store); if (addr) info.push(['地址', addr]);
   info.push(['督導', o.supervisor || '-'], ['相關單位', o.handleUnit || '-'], ['案號', o.id]);
-  return flexCard_({ head: '🆕 新修繕登記', title: o.store + '｜' + o.equipment, info: info, link: lineCfg_().link, linkLabel: '查看案件' });
+  return flexCard_({ head: '🆕 新修繕登記', title: o.store + '｜' + o.equipment, sub: '督導：' + (o.supervisor || '-'), info: info, link: lineCfg_().link, linkLabel: '查看案件' });
 }
 function lineText_(kind, o, from, to) {
   var cfg = lineCfg_();
@@ -917,6 +928,8 @@ function pushTest_(body) {
   return { ok: code === 200, code: code, to: to || '(broadcast)' };
 }
 function handleWebhook_(body) {
+  // 督導在群組傳「綁定 自己的名字」→ 記成一筆待確認的綁定申請
+  (body.events || []).forEach(function (ev) { try { handleBind_(ev); } catch (e) {} });
   // 擷取群組/個人 ID，方便管理端設定推播對象
   try {
     var caps = safeJson_(prop_('CAPTURED_IDS'), []);
@@ -930,6 +943,98 @@ function handleWebhook_(body) {
   return json_({ ok: true });
 }
 function capturedIds_() { return safeJson_(prop_('CAPTURED_IDS'), []); }
+
+// ─────────────────────── 督導 LINE 綁定（推播時 @ 督導）───────────────────────
+// 流程：督導在推播群組傳「綁定 自己的名字」→ 系統向 LINE 確認他是群組成員並取得顯示名稱 → 列為待確認申請
+//      → 管理人員在設定頁把申請對到督導 → 之後該督導門市的案件推播會 @ 他。
+// SUP_LINE_IDS＝{ 督導姓名: { id, display, at } }；SUP_BIND_REQ＝[{ key, id, name, display, at }]（最多 30 筆）
+// LINE 使用者 ID 只存在後端，管理畫面只看得到顯示名稱。
+function supLineMap_()  { return safeJson_(prop_('SUP_LINE_IDS'), {}); }
+function supLineReqs_() { return safeJson_(prop_('SUP_BIND_REQ'), []); }
+function supLineIds_() {
+  var m = supLineMap_(), out = {};
+  Object.keys(m).forEach(function (k) { if (m[k] && m[k].id) out[k] = m[k].id; });
+  return out;
+}
+// 向 LINE 查傳訊者的顯示名稱；查不到（不是該群組成員、或 ID 是假的）回傳 null
+function lineMemberName_(token, src) {
+  var url = src.groupId ? 'https://api.line.me/v2/bot/group/' + encodeURIComponent(src.groupId) + '/member/' + encodeURIComponent(src.userId)
+          : src.roomId  ? 'https://api.line.me/v2/bot/room/' + encodeURIComponent(src.roomId) + '/member/' + encodeURIComponent(src.userId)
+          : 'https://api.line.me/v2/bot/profile/' + encodeURIComponent(src.userId);
+  var res = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) return null;
+  return String(safeJson_(res.getContentText(), {}).displayName || '');
+}
+function handleBind_(ev) {
+  var msg = ev.message || {}, src = ev.source || {};
+  if (ev.type !== 'message' || msg.type !== 'text' || !src.userId) return false;
+  var mt = /^\s*綁定[\s:：]*(\S.{0,29})\s*$/.exec(String(msg.text || ''));
+  if (!mt) return false;
+  var cfg = lineCfg_();
+  if (!cfg.token) return true;
+  var display = lineMemberName_(cfg.token, src);
+  if (display === null) return true;                       // LINE 查不到這位成員 → 不受理
+  var name = mt[1].replace(/\s+$/, '');
+  var reqs = supLineReqs_().filter(function (r) { return r.id !== src.userId; });   // 同一人重傳 → 以最新一筆為準
+  reqs.unshift({ key: Utilities.getUuid().replace(/-/g, '').slice(0, 10), id: src.userId, name: name, display: display, at: new Date().toISOString() });
+  setProp_('SUP_BIND_REQ', JSON.stringify(reqs.slice(0, 30)));
+  if (ev.replyToken) {
+    try {
+      UrlFetchApp.fetch('https://api.line.me/v2/bot/message/reply', { method: 'post', contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + cfg.token }, muteHttpExceptions: true,
+        payload: JSON.stringify({ replyToken: ev.replyToken, messages: [{ type: 'text', text: '✅ 已收到「' + name + '」的綁定申請，待管理人員確認後生效。' }] }) });
+    } catch (e) {}
+  }
+  return true;
+}
+function supLineList_() {
+  var m = supLineMap_();
+  return {
+    requests: supLineReqs_().map(function (r) { return { key: r.key, name: r.name, display: r.display, at: r.at }; }),
+    bound: Object.keys(m).map(function (k) { return { supervisor: k, display: m[k].display || '', at: m[k].at || '' }; }),
+    supervisors: uniq_(Object.keys(directory_()).map(function (s) { return directory_()[s]; }))
+  };
+}
+function supLineBind_(body) {
+  var sup = String(body.supervisor || '').trim();
+  if (!sup) throw new Error('請選擇督導');
+  var reqs = supLineReqs_(), hit = reqs.filter(function (r) { return r.key === String(body.key || ''); })[0];
+  if (!hit) throw new Error('找不到這筆綁定申請（可能已處理），請重新整理');
+  var m = supLineMap_();
+  m[sup] = { id: hit.id, display: hit.display, at: new Date().toISOString() };
+  setProp_('SUP_LINE_IDS', JSON.stringify(m));
+  setProp_('SUP_BIND_REQ', JSON.stringify(reqs.filter(function (r) { return r.key !== hit.key; })));
+  return supLineList_();
+}
+function supLineUnbind_(body) {
+  var m = supLineMap_();
+  delete m[String(body.supervisor || '').trim()];
+  setProp_('SUP_LINE_IDS', JSON.stringify(m));
+  return supLineList_();
+}
+// @ 督導的文字訊息（textV2）。sups＝督導姓名陣列；沒有任何人綁定時回傳 null
+function mentionMsg_(sups, headline) {
+  var ids = supLineIds_(), sub = {}, tags = [], seen = {};
+  (sups || []).forEach(function (s) {
+    var id = ids[s];
+    if (!id || seen[id] || tags.length >= 10) return;
+    seen[id] = 1; var k = 's' + tags.length;
+    sub[k] = { type: 'mention', mentionee: { type: 'user', userId: id } };
+    tags.push('{' + k + '}');
+  });
+  if (!tags.length) return null;
+  return { type: 'textV2', text: tags.join(' ') + ' ' + String(headline || '').split('\n')[0].replace(/[{}]/g, '').slice(0, 120), substitution: sub };
+}
+// 依序嘗試多種訊息組合，直到 LINE 回 200（@＋卡片 → 卡片 → @＋文字 → 文字）
+function pushVariants_(token, to, variants) {
+  var code = 0, used = '';
+  for (var i = 0; i < variants.length; i++) {
+    try { code = pushMessages_(token, to, variants[i].msgs.slice(0, 5)); } catch (e) { code = 0; }
+    used = variants[i].tag;
+    if (code === 200) break;
+  }
+  return { code: code, used: used };
+}
 
 // ─────────────────────── 設定 / 密碼 ───────────────────────
 function saveConfig_(body) {
