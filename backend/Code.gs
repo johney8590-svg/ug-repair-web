@@ -857,7 +857,7 @@ function lineUpd_(head, o, chg, mailRes) {
   L.push('督導：' + (o.supervisor || '-') + '｜負責：' + (o.handleUnit || '-'));
   L.push('案號：' + o.id);
   if (mailRes) L.push(mailRes.fzEmailed ? '✉️ 已 Email 通知門市' + (mailRes.fzCc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + truncate_(mailRes.fzReason || '原因不明', 80));
-  if (cfg.link) L.push('查看：' + cfg.link);
+  if (cfg.link) L.push('查看案件：' + caseLink_(o));
   var info = [['問題', truncate_(o.description, 60)]];
   if (o.progressNote && !hit['處理進度 / 說明']) info.push(['目前進度', truncate_(o.progressNote, 60)]);
   info.push(['督導', o.supervisor || '-'], ['負責單位', o.handleUnit || '-'], ['案號', o.id]);
@@ -865,7 +865,7 @@ function lineUpd_(head, o, chg, mailRes) {
     changes: (chg || []).map(function (r) { return [String(r[0]).replace('狀態變更', '狀態').replace('處理進度 / 說明', '處理進度').replace('修繕部門處理確認', '修繕確認'), r[1]]; }),
     info: info,
     note: mailRes ? { ok: !!mailRes.fzEmailed, text: mailRes.fzEmailed ? '✉️ 已 Email 通知門市' + (mailRes.fzCc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + truncate_(mailRes.fzReason || '原因不明', 80) } : null,
-    link: cfg.link, linkLabel: '查看案件' });
+    link: caseLink_(o), linkLabel: '查看案件' });
   return { text: L.join('\n'), flex: flex };   // 推播時優先用卡片，卡片被拒收才改送純文字
 }
 // 新修繕登記的卡片（文字版仍由 lineText_('new') 產生，作為通知預覽與備援）
@@ -874,7 +874,7 @@ function flexNew_(o) {
   if (o.contact || o.phone) info.push(['聯絡', (o.contact || '') + (o.phone ? ' / ' + o.phone : '')]);
   var addr = infoOf_('STORE_ADDRS', o.store); if (addr) info.push(['地址', addr]);
   info.push(['督導', o.supervisor || '-'], ['相關單位', o.handleUnit || '-'], ['案號', o.id]);
-  return flexCard_({ head: '🆕 新修繕登記', title: o.store + '｜' + o.equipment, sub: '督導：' + (o.supervisor || '-'), info: info, link: lineCfg_().link, linkLabel: '查看案件' });
+  return flexCard_({ head: '🆕 新修繕登記', title: o.store + '｜' + o.equipment, sub: '督導：' + (o.supervisor || '-'), info: info, link: caseLink_(o), linkLabel: '查看案件' });
 }
 function lineText_(kind, o, from, to) {
   var cfg = lineCfg_();
@@ -901,7 +901,7 @@ function lineText_(kind, o, from, to) {
   if (o.progressNote)  lines.push('處理進度／說明：' + truncate_(o.progressNote, 500));
   if (o.repairConfirm) lines.push('修繕部門確認：' + truncate_(o.repairConfirm, 300));
   if (kind === 'closed' && o.closeDate) lines.push('結案日：' + fmtYmd_(o.closeDate));
-  if (cfg.link) lines.push('查看：' + cfg.link);
+  if (cfg.link) lines.push('查看案件：' + caseLink_(o));
   return lines.join('\n');
 }
 
